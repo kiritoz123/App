@@ -1,0 +1,47 @@
+diff --git a/node_modules/react-native/Libraries/Animated/AnimatedImplementation.js b/node_modules/react-native/Libraries/Animated/AnimatedImplementation.js
+index 7e25c65..39d0ae9 100644
+--- a/node_modules/react-native/Libraries/Animated/AnimatedImplementation.js
++++ b/node_modules/react-native/Libraries/Animated/AnimatedImplementation.js
+@@ -37,6 +37,7 @@ import AnimatedSubtraction from './nodes/AnimatedSubtraction';
+ import AnimatedTracking from './nodes/AnimatedTracking';
+ import AnimatedValue from './nodes/AnimatedValue';
+ import AnimatedValueXY from './nodes/AnimatedValueXY';
++import NativeAnimatedHelper from './NativeAnimatedHelper';
+
+ export type CompositeAnimation = {
+   start: (callback?: ?EndCallback) => void,
+@@ -47,6 +48,7 @@ export type CompositeAnimation = {
+   ...
+ };
+
++
+ const add = function (
+   a: AnimatedNode | number,
+   b: AnimatedNode | number,
+@@ -198,7 +200,7 @@ const spring = function (
+         },
+
+         _isUsingNativeDriver: function (): boolean {
+-        return config.useNativeDriver || false;
++        return NativeAnimatedHelper.isNativeDriverSafe(config.useNativeDriver || false);
+         },
+       }
+     );
+@@ -252,7 +254,7 @@ const timing = function (
+         },
+
+         _isUsingNativeDriver: function (): boolean {
+-        return config.useNativeDriver || false;
++        return NativeAnimatedHelper.isNativeDriverSafe(config.useNativeDriver || false);
+         },
+       }
+     );
+@@ -294,7 +296,7 @@ const decay = function (
+         },
+
+         _isUsingNativeDriver: function (): boolean {
+-        return config.useNativeDriver || false;
++        return NativeAnimatedHelper.isNativeDriverSafe(config.useNativeDriver || false);
+         },
+       }
+     );

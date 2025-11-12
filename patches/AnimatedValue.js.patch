@@ -1,0 +1,16 @@
+diff --git a/node_modules/react-native/Libraries/Animated/nodes/AnimatedValue.js b/node_modules/react-native/Libraries/Animated/nodes/AnimatedValue.js
+index 207dbf6..6e9c894 100644
+--- a/node_modules/react-native/Libraries/Animated/nodes/AnimatedValue.js
++++ b/node_modules/react-native/Libraries/Animated/nodes/AnimatedValue.js
+@@ -96,7 +96,10 @@ export default class AnimatedValue extends AnimatedWithChildren {
+     this._startingValue = this._value = value;
+     this._offset = 0;
+     this._animation = null;
+-    if (config && config.useNativeDriver) {
++    
++    const useNativeDriver = NativeAnimatedHelper.isNativeDriverSafe(config?.useNativeDriver);
++    
++    if (useNativeDriver) {
+       this.__makeNative();
+     }
+   }

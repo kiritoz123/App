@@ -1,0 +1,15 @@
+diff --git a/node_modules/react-native/Libraries/Animated/nodes/AnimatedColor.js b/node_modules/react-native/Libraries/Animated/nodes/AnimatedColor.js
+index 389a4a8..d063ff1 100644
+--- a/node_modules/react-native/Libraries/Animated/nodes/AnimatedColor.js
++++ b/node_modules/react-native/Libraries/Animated/nodes/AnimatedColor.js
+@@ -148,7 +148,9 @@ export default class AnimatedColor extends AnimatedWithChildren {
+       this.a = new AnimatedValue(initColor.a);
+     }
+ 
+-    if (config?.useNativeDriver) {
++    const useNativeDriver = NativeAnimatedHelper.isNativeDriverSafe(config?.useNativeDriver);
++
++    if (useNativeDriver) {
+       this.__makeNative();
+     }
+   }

@@ -1,0 +1,24 @@
+diff --git a/node_modules/react-native/Libraries/Animated/nodes/AnimatedValueXY.js b/node_modules/react-native/Libraries/Animated/nodes/AnimatedValueXY.js
+index dc24a67..9b5495a 100644
+--- a/node_modules/react-native/Libraries/Animated/nodes/AnimatedValueXY.js
++++ b/node_modules/react-native/Libraries/Animated/nodes/AnimatedValueXY.js
+@@ -15,6 +15,7 @@ import type {PlatformConfig} from '../AnimatedPlatformConfig';
+ import AnimatedValue from './AnimatedValue';
+ import AnimatedWithChildren from './AnimatedWithChildren';
+ import invariant from 'invariant';
++import NativeAnimatedHelper from '../NativeAnimatedHelper';
+
+ export type AnimatedValueXYConfig = $ReadOnly<{
+   useNativeDriver: boolean,
+@@ -68,7 +69,10 @@ export default class AnimatedValueXY extends AnimatedWithChildren {
+        this.y = value.y;
+      }
+      this._listeners = {};
+-    if (config && config.useNativeDriver) {
++    
++    const useNativeDriver = NativeAnimatedHelper.isNativeDriverSafe(config?.useNativeDriver);
++    
++    if (useNativeDriver) {
+        this.__makeNative();
+      }
+    }
