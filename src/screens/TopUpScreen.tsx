@@ -1,6 +1,10 @@
 // TopUpScreen.tsx (updated)
 // - sends Authorization header when available
 // - on confirmed tx: attempts POST /api/wallet/complete then GET /api/auth/me to refresh and persist user
+
+// Polyfill for TextEncoder (required by react-native-qrcode-svg)
+import 'text-encoding';
+
 import React, { useEffect, useState, useRef } from 'react';
 import {
   View,
@@ -33,7 +37,12 @@ const TX_KEY = '@wallet_txs';
 const USER_KEY = 'user';
 const RATE_DEFAULT = 1000;
 
-const DEFAULT_BACKEND_LOCAL = Platform.OS === 'android' ? 'http://10.0.2.2:4000' : 'http://localhost:4000';
+const DEFAULT_BACKEND_LOCAL = 'https://wibu.tokyo/kinhle';
+
+// Helper to generate unique order code
+const generateOrderCode = () => {
+  return Date.now();
+};
 
 interface Props {
   userId?: string | null;
@@ -98,25 +107,77 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
 
   const loadWallet = async () => {
     try {
-      // try to load saved user first
-      const userRaw = await AsyncStorage.getItem(USER_KEY);
-      const user = userRaw ? JSON.parse(userRaw) : null;
-      if (user && typeof user.walletBalance !== 'undefined') {
-        setBalanceCoins(Number(user.walletBalance || 0));
-        balanceRef.current = Number(user.walletBalance || 0);
-      } else {
-        const b = await AsyncStorage.getItem('@wallet_balance');
-        const parsedBalance = b ? Number(b) : 0;
-        setBalanceCoins(parsedBalance);
-        balanceRef.current = parsedBalance;
+      // Try to fetch fresh data from backend first
+      try {
+        const headers = await getAuthHeaders();
+        if (headers.Authorization) {
+          const response = await axios.get(`${BACKEND_BASE}/api/auth/me`, { 
+            headers, 
+            timeout: 8000 
+          });
+          
+          if (response.data?.success && response.data?.data) {
+            const userData = response.data.data;
+            console.log('User data from API:', userData);
+            
+            // Save user data to storage
+            await AsyncStorage.setItem(USER_KEY, JSON.stringify(userData));
+            
+            // Set balance from API (balance field is in VND, convert to coins)
+            const balanceVND = userData.balance || 0;
+            const balanceCoins = vndToCoins(balanceVND);
+            
+            setBalanceCoins(balanceCoins);
+            balanceRef.current = balanceCoins;
+            
+            console.log('Balance updated from API:', { balanceVND, balanceCoins });
+          } else {
+            // Fallback to local storage
+            await loadWalletFromStorage();
+          }
+        } else {
+          // No token, load from storage
+          await loadWalletFromStorage();
+        }
+      } catch (apiError) {
+        console.warn('Failed to fetch user from API, loading from storage:', apiError);
+        await loadWalletFromStorage();
       }
 
+      // Load transaction history
       const t = await AsyncStorage.getItem(TX_KEY);
       const parsedTxs = t ? JSON.parse(t) : [];
       setTxs(parsedTxs);
       txsRef.current = parsedTxs || [];
     } catch (e) {
       console.warn('loadWallet error', e);
+    }
+  };
+
+  const loadWalletFromStorage = async () => {
+    try {
+      const userRaw = await AsyncStorage.getItem(USER_KEY);
+      const user = userRaw ? JSON.parse(userRaw) : null;
+      
+      if (user) {
+        // Check for balance field (in VND from API)
+        if (typeof user.balance !== 'undefined') {
+          const balanceCoins = vndToCoins(user.balance);
+          setBalanceCoins(balanceCoins);
+          balanceRef.current = balanceCoins;
+        } else if (typeof user.walletBalance !== 'undefined') {
+          // Fallback to old walletBalance field
+          setBalanceCoins(Number(user.walletBalance || 0));
+          balanceRef.current = Number(user.walletBalance || 0);
+        } else {
+          const b = await AsyncStorage.getItem('@wallet_balance');
+          const parsedBalance = b ? Number(b) : 0;
+          setBalanceCoins(parsedBalance);
+          balanceRef.current = parsedBalance;
+        }
+      }
+    } catch (e) {
+      console.warn('loadWalletFromStorage error', e);
     }
   };
 
@@ -131,11 +192,21 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
   const saveUserLocal = async (u: any) => {
     try {
       await AsyncStorage.setItem(USER_KEY, JSON.stringify(u));
-      if (typeof u.walletBalance !== 'undefined') {
+      
+      // Update balance display based on API response
+      if (typeof u.balance !== 'undefined') {
+        // Balance from API is in VND, convert to coins
+        const balanceCoins = vndToCoins(u.balance);
+        setBalanceCoins(balanceCoins);
+        balanceRef.current = balanceCoins;
+      } else if (typeof u.walletBalance !== 'undefined') {
+        // Fallback to old field
         setBalanceCoins(Number(u.walletBalance));
         balanceRef.current = Number(u.walletBalance);
       }
-    } catch (e) { console.warn(e); }
+    } catch (e) { 
+      console.warn('saveUserLocal error:', e); 
+    }
   };
 
   const vndToCoins = (vnd: number) => Math.floor(vnd / rate);
@@ -144,8 +215,10 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
   const getAuthHeaders = async () => {
     try {
       const token = await AsyncStorage.getItem('user_token');
+      console.log('Token retrieved:', token ? 'Token exists' : 'No token found');
       return token ? { Authorization: `Bearer ${token}` } : {};
-    } catch {
+    } catch (err) {
+      console.warn('getAuthHeaders error:', err);
       return {};
     }
   };
@@ -215,33 +288,164 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
     }
   };
 
-  const startPolling = (orderId: string) => {
+  const startPolling = (orderCodeStr: string) => {
     if (pollRef.current) {
       clearInterval(pollRef.current);
       pollRef.current = null;
     }
 
+    // Check immediately first
     (async () => {
       try {
         const headers = await getAuthHeaders();
-        const r = await axios.get(`${BACKEND_BASE}/api/wallet/tx/${orderId}`, { headers, timeout: 5000 });
-        const tx = r.data;
-        if (tx) await processTxResponse(tx);
+        const r = await axios.get(`${BACKEND_BASE}/api/payment/status/${orderCodeStr}`, { headers, timeout: 5000 });
+        console.log('Payment status check (immediate):', r.data);
+        
+        if (r.data?.success && r.data?.data) {
+          await handlePaymentStatus(r.data.data, orderCodeStr);
+        }
       } catch (err) {
         console.warn('poll immediate error', (err as any).response?.data || (err as Error).message || err);
       }
     })();
 
+    // Poll every 3 seconds
     pollRef.current = setInterval(async () => {
       try {
         const headers = await getAuthHeaders();
-        const r = await axios.get(`${BACKEND_BASE}/api/wallet/tx/${orderId}`, { headers, timeout: 5000 });
-        const tx = r.data;
-        if (tx) await processTxResponse(tx);
+        const r = await axios.get(`${BACKEND_BASE}/api/payment/status/${orderCodeStr}`, { headers, timeout: 5000 });
+        console.log('Payment status check (polling):', r.data);
+        
+        if (r.data?.success && r.data?.data) {
+          await handlePaymentStatus(r.data.data, orderCodeStr);
+        }
       } catch (err) {
         console.warn('poll error', (err as any).response?.data || (err as Error).message || err);
       }
     }, 3000);
+
+    // Timeout after 5 minutes
+    setTimeout(() => {
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+        
+        // Check if still pending
+        const currentTx = txsRef.current.find(t => t.id === orderCodeStr);
+        if (currentTx && currentTx.status === 'pending') {
+          setQrModalVisible(false);
+          setPendingOrderId(null);
+          Alert.alert('Hết thời gian', 'Hết thời gian thanh toán. Vui lòng thử lại.');
+        }
+      }
+    }, 5 * 60 * 1000);
+  };
+
+  const handlePaymentStatus = async (paymentData: any, orderCode: string) => {
+    console.log('[handlePaymentStatus] Called with:', { paymentData, orderCode });
+    
+    const status = paymentData.status;
+    
+    if (status === 'completed' || status === 'PAID' || status === 'SUCCESS') {
+      // Stop polling
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+      if (countdownRef.current) {
+        clearInterval(countdownRef.current);
+        countdownRef.current = null;
+      }
+
+      const amount = paymentData.amount || paymentData.amountVND || 0;
+      const coins = vndToCoins(amount);
+
+      // Update transaction status
+      const updatedTx: Tx = {
+        id: orderCode,
+        amountVND: amount,
+        coins: coins,
+        createdAt: Date.now(),
+        status: 'confirmed',
+      };
+
+      const newTxs = [updatedTx, ...txsRef.current.filter(t => t.id !== orderCode)];
+      await saveTxs(newTxs);
+
+      // Update user balance from backend
+      try {
+        const headers = await getAuthHeaders();
+        const resp = await axios.get(`${BACKEND_BASE}/api/auth/me`, { headers, timeout: 8000 });
+        
+        if (resp?.data?.success && resp?.data?.data) {
+          console.log('Updated user data after payment:', resp.data.data);
+          await saveUserLocal(resp.data.data);
+        } else {
+          // Fallback: add coins locally
+          console.warn('API response invalid, updating balance locally');
+          const raw = await AsyncStorage.getItem(USER_KEY);
+          const u = raw ? JSON.parse(raw) : {};
+          
+          // Update balance field (in VND)
+          const currentBalanceVND = u.balance || 0;
+          u.balance = currentBalanceVND + amount;
+          
+          await saveUserLocal(u);
+        }
+      } catch (err) {
+        console.warn('Failed to fetch user from backend, updating locally', err);
+        // Fallback: add coins locally
+        const raw = await AsyncStorage.getItem(USER_KEY);
+        const u = raw ? JSON.parse(raw) : {};
+        
+        // Update balance field (in VND)
+        const currentBalanceVND = u.balance || 0;
+        u.balance = currentBalanceVND + amount;
+        
+        await saveUserLocal(u);
+      }
+
+      // Close modal and show success
+      setPendingOrderId(null);
+      setQrModalVisible(false);
+      Alert.alert(
+        '✅ Thanh toán thành công!', 
+        `Bạn đã nhận được ${coins.toLocaleString()} coin(s) từ ${amount.toLocaleString()} VNĐ`
+      );
+      
+      if (onTxUpdate) onTxUpdate(updatedTx);
+      
+    } else if (status === 'failed' || status === 'FAILED' || status === 'cancelled' || status === 'CANCELLED') {
+      // Stop polling
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+      if (countdownRef.current) {
+        clearInterval(countdownRef.current);
+        countdownRef.current = null;
+      }
+
+      // Update transaction as failed
+      const failedTx: Tx = {
+        id: orderCode,
+        amountVND: paymentData.amount || 0,
+        coins: 0,
+        createdAt: Date.now(),
+        status: 'failed',
+        note: 'Payment failed or cancelled',
+      };
+
+      const newTxs = [failedTx, ...txsRef.current.filter(t => t.id !== orderCode)];
+      await saveTxs(newTxs);
+
+      setPendingOrderId(null);
+      setQrModalVisible(false);
+      Alert.alert('❌ Thanh toán thất bại', 'Giao dịch không thành công hoặc đã bị hủy.');
+      
+      if (onTxUpdate) onTxUpdate(failedTx);
+    }
+    // If status is still 'pending' or 'PENDING', continue polling
   };
 
   const startCountdown = (seconds: number) => {
@@ -269,49 +473,89 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
       return;
     }
 
-    if (!userId) {
-      Alert.alert('Lỗi', 'Không có userId. Vui lòng đăng nhập lại.');
-      return;
-    }
-
     try {
       setLoading(true);
+      
+      // Get user info and token
       const headers = await getAuthHeaders();
-      const r = await axios.post(`${BACKEND_BASE}/api/wallet/create-payment`, { userId, amountVND: vnd }, { headers, timeout: 10000 });
-      const data = r.data;
+      const userRaw = await AsyncStorage.getItem(USER_KEY);
+      const user = userRaw ? JSON.parse(userRaw) : null;
+      const buyerName = user?.name || user?.fullName || user?.username || 'Khách hàng';
 
-      let orderId: string | null = null;
-      let payUrl: string | null = null;
-      let qrCode: string | null = null;
-      let expireSeconds: number | null = null;
-      let amountFromResp: number | null = null;
+      // Generate unique order code
+      const orderCode = generateOrderCode();
 
-      // normalize response (support multiple backends)
-      orderId = data?.orderId || data?.data?.orderId || data?.data?.paymentLinkId || `local-${Date.now()}`;
-      payUrl = data?.payUrl || data?.data?.checkoutUrl || null;
-      qrCode = data?.qrPayload || data?.data?.qrCode || payUrl || null;
-      expireSeconds = data?.expireSeconds || data?.data?.expireSeconds || 120;
-      amountFromResp = data?.amountVND || data?.data?.amount || vnd;
+      // Call new API endpoint: POST /api/payment/create
+      const payload = {
+        orderCode: orderCode,
+        amount: vnd,
+        description: 'Nạp tiền',
+        buyerName: buyerName,
+      };
 
+      console.log('Creating payment with payload:', payload);
+      
+      const r = await axios.post(
+        `${BACKEND_BASE}/api/payment/create`, 
+        payload,
+        { headers, timeout: 10000 }
+      );
+
+      console.log('Payment API response:', r.data);
+
+      const responseData = r.data;
+
+      // Check response code
+      if (responseData.code !== '00') {
+        throw new Error(responseData.desc || 'Tạo thanh toán thất bại');
+      }
+
+      const data = responseData.data;
+
+      // Extract payment info from response
+      const payUrl = data.checkoutUrl || null;
+      const qrCode = data.qrCode || null;
+      const amount = data.amount || vnd;
+      const expiredAt = data.expiredAt || null;
+      
+      // Calculate expire seconds (expiredAt is unix timestamp)
+      let expireSeconds = 600; // default 10 minutes
+      if (expiredAt) {
+        const now = Math.floor(Date.now() / 1000);
+        expireSeconds = Math.max(0, expiredAt - now);
+      }
+
+      // Create transaction record using the original orderCode (not paymentLinkId)
       const tx: Tx = {
-        id: orderId!,
-        amountVND: amountFromResp,
-        coins: vndToCoins(amountFromResp),
+        id: String(orderCode),
+        amountVND: amount,
+        coins: vndToCoins(amount),
         createdAt: Date.now(),
         status: 'pending',
       };
+      
       await saveTxs([tx, ...txsRef.current]);
-      setPendingOrderId(orderId);
+      setPendingOrderId(String(orderCode));
 
-      setQrPayload(qrCode);
-      setQrExpireSeconds(expireSeconds ?? 120);
+      // Show QR modal with payment info
+      setQrPayload(qrCode || payUrl || null);
+      setQrExpireSeconds(expireSeconds);
       setQrModalVisible(true);
-      startCountdown(expireSeconds ?? 120);
-      startPolling(orderId!);
+      startCountdown(expireSeconds);
+      // IMPORTANT: Use the original orderCode (number) for polling
+      startPolling(String(orderCode));
+
+      console.log('Payment created successfully:', {
+        orderCode,
+        amount,
+        qrCode: qrCode ? 'Generated' : 'None',
+        expireSeconds,
+      });
+
     } catch (err) {
       console.error('create-payment error:', (err as any).response?.data || (err as Error).message || err);
       const serverData = (err as any).response?.data;
-      const message = serverData?.error || serverData?.message || (err as any).message || 'Lỗi tạo đơn thanh toán';
+      const message = serverData?.desc || serverData?.error || serverData?.message || (err as any).message || 'Lỗi tạo đơn thanh toán';
       Alert.alert('Lỗi tạo đơn thanh toán', String(message));
     } finally {
       setLoading(false);
@@ -319,7 +563,7 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
   };
 
   const handleCancelPending = async (orderId: string) => {
-    const newTxs = txsRef.current.map(t => t.id === orderId ? { ...t, status: 'failed', note: 'cancelled by user' } : t);
+    const newTxs = txsRef.current.map(t => t.id === orderId ? { ...t, status: 'failed' as const, note: 'cancelled by user' } : t);
     await saveTxs(newTxs);
     if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     if (countdownRef.current) { clearInterval(countdownRef.current); countdownRef.current = null; }
@@ -422,9 +666,31 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
                   <Text style={styles.qrDesc}>Thời gian còn lại: {Math.max(0, countdown)}s</Text>
 
                   {isProbablyUrl(qrPayload) && (
-                    <View style={{ marginTop: 8, width: '100%' }}>
-                      <Text style={{ fontSize: 13, color: '#374151', marginBottom: 6 }}>Liên kết thanh toán (có thể quét hoặc sao chép):</Text>
-                      <Text selectable style={{ color: '#2563eb' }}>{qrPayload}</Text>
+                    <View style={{ marginTop: 16, width: '100%' }}>
+                      <Text style={{ fontSize: 13, color: '#374151', marginBottom: 6, fontWeight: '600' }}>
+                        Liên kết thanh toán:
+                      </Text>
+                      <TouchableOpacity 
+                        onPress={() => {
+                          if (qrPayload) {
+                            Linking.openURL(qrPayload).catch(err => {
+                              console.error('Failed to open URL:', err);
+                              Alert.alert('Lỗi', 'Không thể mở liên kết thanh toán');
+                            });
+                          }
+                        }}
+                        style={{ 
+                          backgroundColor: '#eff6ff', 
+                          padding: 12, 
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: '#3b82f6',
+                        }}
+                      >
+                        <Text style={{ color: '#2563eb', fontSize: 13, textAlign: 'center', fontWeight: '600' }}>
+                          🌐 Mở trang thanh toán
+                        </Text>
+                      </TouchableOpacity>
                     </View>
                   )}
 

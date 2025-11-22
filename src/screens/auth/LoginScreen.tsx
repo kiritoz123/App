@@ -10,6 +10,7 @@ import {
   Dimensions,
   ActivityIndicator,
   Alert,
+  DeviceEventEmitter,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import API from '../../api'; // đảm bảo đường dẫn đúng tới api wrapper của bạn
@@ -44,7 +45,23 @@ export const LoginScreen: React.FC<LoginProps> = ({
       const data = await API.login(email.trim(), password);
       if (data && data.token) {
         await AsyncStorage.setItem('user_token', data.token);
-        await AsyncStorage.setItem('user', JSON.stringify(data.user || {}));
+        
+        // Fetch fresh user data from /api/auth/me
+        try {
+          const userRes = await API.getUserProfile(data.token);
+          console.log('[LoginScreen] User profile from /api/auth/me:', JSON.stringify(userRes, null, 2));
+          if (userRes) {
+            await AsyncStorage.setItem('user', JSON.stringify(userRes));
+          }
+        } catch (err) {
+          console.warn('Failed to fetch user profile after login:', err);
+          // Fallback to login response if /api/auth/me fails
+          await AsyncStorage.setItem('user', JSON.stringify(data.user || {}));
+        }
+        
+        // Emit event to notify other screens to refresh user data
+        DeviceEventEmitter.emit && DeviceEventEmitter.emit('userUpdated');
+        
         onLoginSuccess && onLoginSuccess();
       } else {
         Alert.alert('Đăng nhập thất bại', data?.message || 'Không nhận được xác thực từ server.');

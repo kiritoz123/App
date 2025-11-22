@@ -7,58 +7,44 @@ import CaNhanScreen from './src/screens/CaNhanScreen';
 import LichScreen from './src/screens/LichScreen';
 import BlogScreen from './src/screens/BlogScreen';
 import { globalStyles } from './src/styles/globalStyles';
-
-// Import màn hình auth
 import { WelcomeScreen } from './src/screens/auth/WelcomeScreen';
 import { LoginScreen } from './src/screens/auth/LoginScreen';
 import { RegisterScreen } from './src/screens/auth/RegisterScreen';
-
-// Import các màn hình con
 import HuongDanThucHanhScreen from './src/screens/HuongDanThucHanhScreen';
 import HuongDanLoiKhanScreen from './src/screens/HuongDanLoiKhanScreen';
 import DeXuatNhaBanHangScreen from './src/screens/DeXuatNhaBanHangScreen';
 import TimThayCungScreen from './src/screens/TimThayCungScreen';
 import HolidayDetailScreen from './src/screens/HolidayDetailScreen';
-
-// Import ChatBot component
 import ChatBot from './src/components/ChatBot';
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
+import { DeviceEventEmitter } from 'react-native';
 
-// Backend base used for validating token on startup (optional)
-const DEFAULT_BACKEND_LOCAL = 'http://54.91.74.62:4000';
+const DEFAULT_BACKEND_LOCAL = 'https://wibu.tokyo/kinhle';
 const BACKEND_BASE = global?.BACKEND_BASE || DEFAULT_BACKEND_LOCAL;
-
-interface Tab {
-  id: string;
-  label: string;
-  icon: string;
-  color: string;
-}
-
-interface ScreenHistoryItem {
-  screen: string;
-  params?: any;
-}
 
 const App: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [authScreen, setAuthScreen] = useState<'welcome' | 'login' | 'register'>('welcome');
   const [activeTab, setActiveTab] = useState<string>('thongtin');
-  const [screenHistory, setScreenHistory] = useState<ScreenHistoryItem[]>([{ screen: 'main' }]);
-  
-  // Track previous screen to force unmount when switching
+  const [screenHistory, setScreenHistory] = useState<{ screen: string; params?: any }[]>([{ screen: 'main' }]);
+
   const prevScreenRef = useRef<string>('');
   const isMountedRef = useRef(true);
 
   useEffect(() => {
     isMountedRef.current = true;
-
-    // On app start check whether user is already logged in
+    
+    // Listen for logout event
+    const logoutListener = DeviceEventEmitter.addListener('userLoggedOut', () => {
+      if (isMountedRef.current) {
+        setIsAuthenticated(false);
+        setAuthScreen('welcome');
+        setActiveTab('thongtin');
+        setScreenHistory([{ screen: 'main' }]);
+      }
+    });
     (async () => {
-      if (!isMountedRef.current) return;
-
       try {
         const token = await AsyncStorage.getItem('user_token');
         if (token) {
@@ -67,8 +53,10 @@ const App: React.FC = () => {
               headers: { Authorization: `Bearer ${token}` },
               timeout: 6000,
             });
-            if (res?.data && isMountedRef.current) {
-              await AsyncStorage.setItem('user', JSON.stringify(res.data));
+            // API returns {success: true, data: {user object}}
+            const userData = res?.data?.data || res?.data;
+            if (userData && isMountedRef.current) {
+              await AsyncStorage.setItem('user', JSON.stringify(userData));
               setIsAuthenticated(true);
               setActiveTab('thongtin');
               setAuthScreen('welcome');
@@ -98,14 +86,14 @@ const App: React.FC = () => {
 
     return () => {
       isMountedRef.current = false;
+      logoutListener && logoutListener.remove && logoutListener.remove();
     };
   }, []);
 
   const navigateTo = (screen: string, params?: any) => {
     if (!isMountedRef.current) return;
-    // Force a small delay to allow previous screen to cleanup
     requestAnimationFrame(() => {
-      setScreenHistory([...screenHistory, { screen, params }]);
+      setScreenHistory((prev) => [...prev, { screen, params }]);
     });
   };
 
@@ -122,7 +110,6 @@ const App: React.FC = () => {
 
   const handleTabPress = (tabId: string) => {
     if (!isMountedRef.current) return;
-    // Force cleanup by resetting history before switching tabs
     requestAnimationFrame(() => {
       setActiveTab(tabId);
       setScreenHistory([{ screen: 'main' }]);
@@ -173,7 +160,6 @@ const App: React.FC = () => {
     return screenHistory[screenHistory.length - 1];
   };
 
-  // Render màn hình auth if not authenticated
   if (!isAuthenticated) {
     switch (authScreen) {
       case 'login':
@@ -205,22 +191,15 @@ const App: React.FC = () => {
     }
   }
 
-  // Render app when authenticated (or trial)
-  const renderScreen = (): React.ReactNode => {
-    const currentScreenData = getCurrentScreen();
-    const currentScreen = currentScreenData.screen;
-    const screenParams = currentScreenData.params;
+  // NOTE: render ALL main tabs but hide those not active to keep them mounted.
+  const currentScreenData = getCurrentScreen();
+  const currentScreen = currentScreenData.screen;
+  const screenParams = currentScreenData.params;
 
-    // Track screen changes to force cleanup
-    const screenKey = `${activeTab}-${currentScreen}`;
-    if (prevScreenRef.current !== screenKey) {
-      prevScreenRef.current = screenKey;
-    }
-
-    // Render màn hình con của tab Thông tin
-    if (activeTab === 'thongtin') {
-      switch (currentScreen) {
-        case 'holidaydetail':
+  const thongTinNode = (
+    <View style={{ flex: 1, display: activeTab === 'thongtin' ? 'flex' : 'none' }}>
+      {(() => {
+        if (currentScreen === 'holidaydetail') {
           return (
             <HolidayDetailScreen
               key={`holidaydetail-${screenParams?.holidayId}`}
@@ -229,7 +208,8 @@ const App: React.FC = () => {
               holidayId={screenParams?.holidayId}
             />
           );
-        case 'huongdanthuchhanh':
+        }
+        if (currentScreen === 'huongdanthuchhanh') {
           return (
             <HuongDanThucHanhScreen
               key="huongdanthuchhanh"
@@ -237,39 +217,53 @@ const App: React.FC = () => {
               onNavigate={navigateTo}
             />
           );
-        case 'huongdanloikhan':
+        }
+        if (currentScreen === 'huongdanloikhan') {
           return (
             <HuongDanLoiKhanScreen
-              key="huongdanloikhan"
+              key={`huongdanloikhan-${String(screenParams?.query || '')}`}
               onBack={goBack}
               onNavigate={navigateTo}
+              initialQuery={screenParams?.query}
             />
           );
-        case 'dexuatnhabanhang':
+        }
+        if (currentScreen === 'dexuatnhabanhang') {
           return <DeXuatNhaBanHangScreen key="dexuatnhabanhang" onBack={goBack} />;
-        case 'timthaycung':
+        }
+        if (currentScreen === 'timthaycung') {
           return <TimThayCungScreen key="timthaycung" onBack={goBack} />;
-        default:
-          return <ThongTinScreen key="thongtin-main" onNavigate={navigateTo} />;
-      }
-    }
+        }
+        return <ThongTinScreen key="thongtin-main" onNavigate={navigateTo} />;
+      })()}
+    </View>
+  );
 
-    // Render các tab khác với unique keys để force remount
-    switch (activeTab) {
-      case 'giapha':
-        return <GiaPhaScreen key="giapha" />;
-      case 'canhan':
-        return <CaNhanScreen key="canhan" />;
-      case 'lich':
-        return <LichScreen key="lich" />;
-      case 'blog':
-        return <BlogScreen key="blog" />;
-      default:
-        return <CaNhanScreen key="canhan-default" />;
-    }
-  };
+  const giaPhaNode = (
+    <View style={{ flex: 1, display: activeTab === 'giapha' ? 'flex' : 'none' }}>
+      <GiaPhaScreen key="giapha" />
+    </View>
+  );
 
-  const tabs: Tab[] = [
+  const caNhanNode = (
+    <View style={{ flex: 1, display: activeTab === 'canhan' ? 'flex' : 'none' }}>
+      <CaNhanScreen key="canhan" />
+    </View>
+  );
+
+  const lichNode = (
+    <View style={{ flex: 1, display: activeTab === 'lich' ? 'flex' : 'none' }}>
+      <LichScreen key="lich" />
+    </View>
+  );
+
+  const blogNode = (
+    <View style={{ flex: 1, display: activeTab === 'blog' ? 'flex' : 'none' }}>
+      <BlogScreen key="blog" />
+    </View>
+  );
+
+  const tabs = [
     { id: 'thongtin', label: 'Thông tin', icon: '🏠', color: '#dc2626' },
     { id: 'giapha', label: 'Gia phả', icon: '👥', color: '#d97706' },
     { id: 'canhan', label: 'Cá nhân', icon: '👤', color: '#6366f1' },
@@ -277,13 +271,22 @@ const App: React.FC = () => {
     { id: 'blog', label: 'Blog', icon: '📚', color: '#a855f7' },
   ];
 
+  const appPrimary =
+    (globalStyles as any)?.primaryColor ||
+    (globalStyles as any)?.primary ||
+    '#4f46e5';
+
   return (
     <View style={globalStyles.appContainer}>
       <View style={globalStyles.screenContainer}>
-        {renderScreen()}
+        {thongTinNode}
+        {giaPhaNode}
+        {caNhanNode}
+        {lichNode}
+        {blogNode}
       </View>
 
-      <ChatBot key="chatbot" />
+      <ChatBot key="chatbot" activeTab={activeTab} primaryColor={appPrimary} avoidOnTabs={['blog']} />
 
       <TabBar
         activeTab={activeTab}

@@ -279,6 +279,11 @@ const LichScreen: React.FC = () => {
   const [newEventTime, setNewEventTime] = useState('09:00');
   const [editingDate, setEditingDate] = useState<string>(selectedDate);
 
+  // NEW: date picker modal for Add, and newEventDate + type
+  const [showDatePickerForAdd, setShowDatePickerForAdd] = useState(false);
+  const [newEventDate, setNewEventDate] = useState<string>(selectedDate);
+  const [newEventType, setNewEventType] = useState<EventItem['type']>('other');
+
   // UI state: tabs and range countdown and range-picker modal
   const [activeTab, setActiveTab] = useState<'calendar' | 'countdown' | 'events'>('calendar');
   const [rangeStart, setRangeStart] = useState<string>(''); // YYYY-MM-DD
@@ -369,6 +374,17 @@ const LichScreen: React.FC = () => {
     setCurrentMonth({ year: month.year, month: month.month });
   };
 
+  // When opening add modal we make sure newEventDate/newEventType reflect current editingDate/default
+  const openAddForDate = (dateStr?: string) => {
+    const base = dateStr || editingDate || selectedDate;
+    setEditingDate(base);
+    setNewEventDate(base);
+    setNewEventType('other');
+    setNewEventName('');
+    setNewEventTime('09:00');
+    setShowAddModal(true);
+  };
+
   const addEvent = async () => {
     if (!newEventName.trim()) {
       Alert.alert('Thiếu tên sự kiện', 'Vui lòng nhập tên sự kiện.');
@@ -377,10 +393,10 @@ const LichScreen: React.FC = () => {
 
     const ev: EventItem = {
       id: `ev-${Date.now()}`,
-      date: editingDate,
+      date: newEventDate || editingDate || selectedDate,
       name: newEventName.trim(),
       time: newEventTime ? newEventTime.trim() : undefined,
-      type: 'other',
+      type: newEventType || 'other',
       notifyId: null,
     };
 
@@ -400,6 +416,8 @@ const LichScreen: React.FC = () => {
     setNewEventTime('09:00');
     setShowAddModal(false);
     setShowDayModal(true);
+    setEditingDate(ev.date);
+    setSelectedDate(ev.date);
     Alert.alert('Đã tạo', 'Sự kiện đã được lưu.');
   };
 
@@ -592,11 +610,8 @@ const LichScreen: React.FC = () => {
   const onRangeDayPress = (day: { dateString: string }) => {
     if (rangePickerTarget === 'start') {
       setRangeStart(day.dateString);
-      // if end exists and start > end, keep both (calculate will canonicalize), or optionally swap:
-      // if (rangeEnd && day.dateString > rangeEnd) setRangeEnd(day.dateString);
     } else {
       setRangeEnd(day.dateString);
-      // if (rangeStart && day.dateString < rangeStart) setRangeStart(day.dateString);
     }
     setShowRangePicker(false);
   };
@@ -768,7 +783,7 @@ const LichScreen: React.FC = () => {
                 {events.length === 0 ? (
                   <View style={styles.emptyCard}>
                     <Text style={{ color: '#6b7280' }}>Chưa có sự kiện nào.</Text>
-                    <TouchableOpacity style={styles.addEventBtn} onPress={() => { setShowAddModal(true); setEditingDate(selectedDate); }}>
+                    <TouchableOpacity style={styles.addEventBtn} onPress={() => { openAddForDate(selectedDate); }}>
                       <Text style={styles.addEventBtnText}>Tạo sự kiện</Text>
                     </TouchableOpacity>
                   </View>
@@ -790,7 +805,7 @@ const LichScreen: React.FC = () => {
                 )}
               </View>
 
-              <TouchableOpacity style={styles.createButton} onPress={() => { setShowAddModal(true); setEditingDate(selectedDate); }}>
+              <TouchableOpacity style={styles.createButton} onPress={() => { openAddForDate(selectedDate); }}>
                 <Text style={styles.createButtonText}>Tạo sự kiện mới</Text>
               </TouchableOpacity>
             </>
@@ -892,7 +907,7 @@ const LichScreen: React.FC = () => {
                 ))
               )}
 
-              <TouchableOpacity style={[styles.addEventBtnModal]} onPress={() => { setShowDayModal(false); setShowAddModal(true); }}>
+              <TouchableOpacity style={[styles.addEventBtnModal]} onPress={() => { setShowDayModal(false); openAddForDate(editingDate); }}>
                 <Text style={styles.addEventBtnText}>Thêm sự kiện cho {editingDate}</Text>
               </TouchableOpacity>
             </ScrollView>
@@ -906,7 +921,7 @@ const LichScreen: React.FC = () => {
               <TouchableOpacity onPress={() => setShowAddModal(false)} style={styles.backBtn}>
                 <Text style={styles.backIcon}>‹</Text>
               </TouchableOpacity>
-              <Text style={styles.modalTitle}>Tạo sự kiện — {editingDate}</Text>
+              <Text style={styles.modalTitle}>Tạo sự kiện — {newEventDate}</Text>
               <View style={{ width: 44 }} />
             </View>
 
@@ -914,8 +929,37 @@ const LichScreen: React.FC = () => {
               <Text style={{ marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Tên sự kiện</Text>
               <TextInput placeholder="Ví dụ: Cúng giỗ" value={newEventName} onChangeText={setNewEventName} style={styles.input} placeholderTextColor="#9CA3AF" />
 
+              <Text style={{ marginTop: 12, marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Ngày (DD/MM/YYYY)</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <TouchableOpacity onPress={() => setShowDatePickerForAdd(true)} style={[styles.input, { flex: 1, justifyContent: 'center' }]}>
+                  <Text style={{ color: '#0f172a' }}>{newEventDate}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setShowDatePickerForAdd(true)} style={[styles.actionBtn, { backgroundColor: '#F3F4F6', paddingHorizontal: 12 }]}>
+                  <Text style={[styles.actionBtnText, { color: '#111827' }]}>Chọn</Text>
+                </TouchableOpacity>
+              </View>
+
               <Text style={{ marginTop: 12, marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Thời gian (HH:MM) — để trống = cả ngày</Text>
               <TextInput placeholder="09:00" value={newEventTime} onChangeText={setNewEventTime} style={styles.input} placeholderTextColor="#9CA3AF" />
+
+              <Text style={{ marginTop: 12, marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Loại sự kiện</Text>
+              <View style={{ flexDirection: 'row', marginBottom: 6 }}>
+                {(['holiday', 'memorial', 'ceremony', 'other'] as EventItem['type'][]).map((t) => (
+                  <TouchableOpacity
+                    key={t}
+                    onPress={() => setNewEventType(t)}
+                    style={[
+                      styles.toggleBtn,
+                      newEventType === t ? styles.toggleBtnActive : undefined,
+                      { marginRight: 8, paddingHorizontal: 12, paddingVertical: 10 },
+                    ]}
+                  >
+                    <Text style={[styles.toggleText, newEventType === t ? styles.toggleTextActive : undefined]}>
+                      {t === 'holiday' ? 'Lễ' : t === 'memorial' ? 'Giỗ' : t === 'ceremony' ? 'Nghi thức' : 'Khác'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
 
               <View style={{ flexDirection: 'row', marginTop: 18, justifyContent: 'space-between' }}>
                 <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#0EA5A4' }]} onPress={addEvent}>
@@ -923,6 +967,57 @@ const LichScreen: React.FC = () => {
                 </TouchableOpacity>
 
                 <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#F3F4F6' }]} onPress={() => { setShowAddModal(false); }}>
+                  <Text style={[styles.actionBtnText, { color: '#111827' }]}>Hủy</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </SafeAreaView>
+        </Modal>
+
+        {/* Date picker modal used in Add Modal */}
+        <Modal visible={showDatePickerForAdd} animationType="slide" onRequestClose={() => setShowDatePickerForAdd(false)} presentationStyle="pageSheet">
+          <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
+            <View style={styles.modalHeader}>
+              <TouchableOpacity onPress={() => setShowDatePickerForAdd(false)} style={styles.backBtn}>
+                <Text style={styles.backIcon}>‹</Text>
+              </TouchableOpacity>
+              <Text style={styles.modalTitle}>Chọn ngày cho sự kiện</Text>
+              <View style={{ width: 44 }} />
+            </View>
+
+            <View style={{ padding: 12 }}>
+              <Calendar
+                onDayPress={(d) => {
+                  setNewEventDate(d.dateString);
+                  setShowDatePickerForAdd(false);
+                }}
+                markedDates={{
+                  [newEventDate]: { selected: true, selectedColor: '#0EA5A4' },
+                  ...events.reduce((acc: any, ev) => {
+                    if (!acc[ev.date]) acc[ev.date] = { dots: [] };
+                    if (!acc[ev.date].dots) acc[ev.date].dots = [];
+                    acc[ev.date].dots.push({ key: ev.id, color: ev.type === 'holiday' ? '#2563EB' : ev.type === 'memorial' ? '#DC2626' : '#7C3AED' });
+                    return acc;
+                  }, {}),
+                }}
+                current={newEventDate}
+                theme={{
+                  backgroundColor: '#fff',
+                  calendarBackground: '#fff',
+                  selectedDayBackgroundColor: '#0EA5A4',
+                  todayTextColor: '#0EA5A4',
+                }}
+              />
+
+              <View style={{ flexDirection: 'row', marginTop: 12 }}>
+                <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#0EA5A4' }]} onPress={() => {
+                  // accept current newEventDate (if empty, set to selectedDate)
+                  if (!newEventDate) setNewEventDate(selectedDate);
+                  setShowDatePickerForAdd(false);
+                }}>
+                  <Text style={[styles.actionBtnText]}>Xong</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#F3F4F6' }]} onPress={() => setShowDatePickerForAdd(false)}>
                   <Text style={[styles.actionBtnText, { color: '#111827' }]}>Hủy</Text>
                 </TouchableOpacity>
               </View>

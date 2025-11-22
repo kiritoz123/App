@@ -1,4 +1,3 @@
-// GiaPhaScreen.tsx
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
@@ -11,6 +10,7 @@ import {
   Alert,
   LayoutChangeEvent,
   Platform,
+  Image,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import TreeCanvas from '../components/TreeCanvas';
@@ -23,6 +23,12 @@ import { computeTreeLayout } from './GiaPha/treeLayout.ts';
 // media deps (ensure installed in project)
 import { launchImageLibrary } from 'react-native-image-picker';
 import RNFS from 'react-native-fs';
+import AudioRecorderPlayer from 'react-native-audio-recorder-player';
+
+// notifications
+import notifee, { AndroidImportance, TimestampTrigger, TriggerType } from '@notifee/react-native';
+
+const audioRecorderPlayer = new AudioRecorderPlayer();
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 const BASE_NODE_WIDTH = 100;
@@ -30,8 +36,10 @@ const BASE_NODE_HEIGHT = 100;
 
 const PREMIUM_STORAGE_KEY = 'giapha_isPremium_v1';
 const FAMILY_STORAGE_KEY = 'giapha_family_v1';
+const EVENTS_STORAGE_KEY = 'giapha_events_v1';
+// KEY TO STORE JWT TOKEN AFTER LOGIN (your login screen must set this)
+const AUTH_TOKEN_KEY = 'user_token';
 
-// Palette
 const BEIGE = '#F5E6D0';
 const RED = '#E0163D';
 const GOLD = '#FBB03B';
@@ -62,7 +70,10 @@ const DEFAULT_MEMBER_FORM = {
 
 const DEFAULT_MEMORIAL_FORM: any = { type: 'text', title: '', content: '', images: [] };
 const DEFAULT_TRIBUTE_FORM = { type: 'text' as 'text' | 'audio', content: '', author: '' };
-const DEFAULT_EVENT_FORM = { title: '', date: '', time: '', type: 'memorial' as 'anniversary' | 'memorial' | 'other', notifyVia: [] as ('sms' | 'email')[], description: '' };
+const DEFAULT_EVENT_FORM = { title: '', date: '', time: '', type: 'memorial' as 'anniversary' | 'memorial' | 'other', notifyVia: [] as ('sms' | 'email')[], description: '', memberId: '' };
+
+// Change this base URL to your backend address if different
+const BACKEND_BASE = 'https://wibu.tokyo/kinhle'; // desired canonical base (includes /kinhle)
 
 const GiaPhaScreen: React.FC = () => {
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>(defaultSampleMembers as any);
@@ -82,6 +93,10 @@ const GiaPhaScreen: React.FC = () => {
 
   const [showPremiumCard, setShowPremiumCard] = useState(true);
   const [isPremiumUser, setIsPremiumUser] = useState(false);
+
+  // recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [currentRecordPath, setCurrentRecordPath] = useState<string | null>(null);
 
   // Zoom & Pan states (simplified without Animated)
   const [scale, setScale] = useState(1);
@@ -111,10 +126,11 @@ const GiaPhaScreen: React.FC = () => {
     updateTribute: async (id: string, data: any) => ({ id, ...data, date: new Date().toISOString() }),
     deleteTribute: async (id: string) => {},
     createEvent: async (data: any) => ({ id: Date.now().toString(), ...data }),
-    updateEvent: async (id: string, data: any) => {},
+    updateEvent: async (id: string, data: any) => ({}),
     deleteEvent: async (id: string) => {},
   };
 
+  // load premium + family + events
   useEffect(() => {
     (async () => {
       try {
@@ -123,26 +139,114 @@ const GiaPhaScreen: React.FC = () => {
           setIsPremiumUser(true);
           setShowPremiumCard(false);
         }
-      } catch (e) {}
+      } catch (e) { console.warn('premium load error', e); }
+
       try {
         const data = await AsyncStorage.getItem(FAMILY_STORAGE_KEY);
-        if (data) {
-          const parsed = JSON.parse(data);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setFamilyMembers(parsed);
+        if (data === null) {
+          // No persisted data: keep defaultSampleMembers
+        } else {
+          try {
+            const parsed = JSON.parse(data);
+            if (Array.isArray(parsed)) {
+              setFamilyMembers(parsed);
+            } else {
+              console.warn('family data not an array', parsed);
+            }
+          } catch (pe) {
+            console.warn('parse family data error', pe);
           }
         }
-      } catch (e) {}
+      } catch (e) { console.warn('family load error', e); }
+
+      try {
+        const evRaw = await AsyncStorage.getItem(EVENTS_STORAGE_KEY);
+        if (evRaw) {
+          const parsedEv = JSON.parse(evRaw);
+          if (Array.isArray(parsedEv)) setEvents(parsedEv);
+        }
+      } catch (e) { console.warn('events load error', e); }
     })();
   }, []);
 
+  // --- notification helpers for events ---
+  async function createNotifeeChannel() {
+    try {
+      if (!notifee || typeof notifee.createChannel !== 'function') return;
+      if (Platform.OS === 'android') {
+        await notifee.createChannel({
+          id: 'giapha-events',
+          name: 'GiaPha events',
+          importance: AndroidImportance.DEFAULT,
+        });
+      }
+    } catch (e) {
+      console.warn('create channel error', e);
+    }
+  }
+
+  async function scheduleLocalNotificationForEvent(ev: any) {
+    try {
+      if (!notifee || typeof notifee.createTriggerNotification !== 'function') return null;
+      const [y, m, d] = ev.date.split('-').map(Number);
+      const timeParts = (ev.time || '09:00').split(':').map(Number);
+      const when = new Date(y, m - 1, d, timeParts[0] || 9, timeParts[1] || 0, 0);
+      if (when.getTime() <= Date.now()) return null;
+
+      const trigger: TimestampTrigger = {
+        type: TriggerType.TIMESTAMP,
+        timestamp: when.getTime(),
+      };
+
+      const notificationId = await notifee.createTriggerNotification(
+        {
+          title: ev.title || 'Nhắc nhở',
+          body: `${ev.title} ${ev.time ? '— ' + ev.time : ''}`,
+          data: { eventId: ev.id },
+          android: {
+            channelId: 'giapha-events',
+            smallIcon: 'ic_launcher',
+            pressAction: { id: 'default' },
+          },
+          ios: { sound: 'default' },
+        },
+        trigger
+      );
+
+      return notificationId ?? null;
+    } catch (e) {
+      console.warn('notifee schedule error', e);
+      return null;
+    }
+  }
+
+  async function cancelScheduledNotificationById(notifyId?: string | null) {
+    try {
+      if (!notifyId) return;
+      if ((notifee as any)?.cancelTriggerNotification) {
+        await (notifee as any).cancelTriggerNotification(notifyId);
+      } else if ((notifee as any)?.cancelNotification) {
+        await (notifee as any).cancelNotification(notifyId);
+      }
+    } catch (e) {
+      console.warn('notifee cancel error', e);
+    }
+  }
+
+  useEffect(() => {
+    createNotifeeChannel();
+  }, []);
+
+  // persist events whenever they change
   useEffect(() => {
     (async () => {
       try {
-        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(familyMembers));
-      } catch (e) {}
+        await AsyncStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(events));
+      } catch (e) {
+        console.warn('persist events error', e);
+      }
     })();
-  }, [familyMembers]);
+  }, [events]);
 
   const setPremium = async (value: boolean) => {
     setIsPremiumUser(value);
@@ -154,7 +258,7 @@ const GiaPhaScreen: React.FC = () => {
         await AsyncStorage.removeItem(PREMIUM_STORAGE_KEY);
         setShowPremiumCard(true);
       }
-    } catch (e) {}
+    } catch (e) { console.warn('setPremium error', e); }
   };
 
   const ensurePremiumThen = (action: () => void) => {
@@ -293,7 +397,190 @@ const GiaPhaScreen: React.FC = () => {
     }
   };
 
-  // --- image pick handler (no audio) ---
+  // ---------- Helper: get token ----------
+  const getAuthToken = async (): Promise<string | null> => {
+    try {
+      const t = await AsyncStorage.getItem(AUTH_TOKEN_KEY);
+      return t;
+    } catch (e) {
+      console.warn('getAuthToken error', e);
+      return null;
+    }
+  };
+
+  // ---------- Filename/mime helpers ----------
+  const getExtensionFromMimeOrUri = (mimeType: string | undefined, uri: string) => {
+    if (mimeType) {
+      const parts = mimeType.split('/');
+      if (parts.length === 2) {
+        const ext = parts[1].split('+')[0];
+        if (ext === 'jpeg') return '.jpg';
+        if (ext === 'mpeg') return '.mp3';
+        return '.' + ext;
+      }
+    }
+    // fallback from uri
+    const match = uri.match(/\.(jpg|jpeg|png|gif|mp4|m4a|mp3|wav)(\?.*)?$/i);
+    if (match) return '.' + match[1].toLowerCase();
+    return '.jpg';
+  };
+
+  const sanitizeFilename = (name: string) => {
+    // replace spaces and unsafe chars
+    return name.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_\-\.]/g, '');
+  };
+
+  // ---------- URL normalization ----------
+  const cleanReturnedUrl = (rawUrl: any) => {
+    try {
+      if (!rawUrl) return null;
+      let u = String(rawUrl).trim();
+
+      // remove '/download' if present
+      u = u.replace(/\/download/gi, '');
+
+      // parse BACKEND_BASE
+      let base: URL | null = null;
+      try {
+        base = new URL(BACKEND_BASE);
+      } catch (e) {
+        base = null;
+      }
+
+      // If starts with '/', treat as relative to base
+      if (u.startsWith('/')) {
+        if (base) {
+          const basePath = (base.pathname || '').replace(/\/$/, '');
+          return encodeURI(`${base.origin}${basePath}${u}`);
+        }
+        // If no base, just encode relative path (not common)
+        return encodeURI(u);
+      }
+
+      // If not absolute (no scheme), prefix with base
+      if (!/^https?:\/\//i.test(u)) {
+        if (base) {
+          const basePath = (base.pathname || '').replace(/\/$/, '');
+          return encodeURI(`${base.origin}${basePath}/${u.replace(/^\/+/, '')}`);
+        }
+        return encodeURI(u);
+      }
+
+      // u is absolute URL
+      let urlObj: URL;
+      try {
+        urlObj = new URL(u);
+      } catch (e) {
+        return encodeURI(u);
+      }
+
+      // If base parsed and hostname matches, construct final URL using base.origin (so protocol + host match BACKEND_BASE)
+      if (base && urlObj.hostname === base.hostname) {
+        const basePath = (base.pathname || '').replace(/\/$/, ''); // e.g. '/kinhle' or ''
+        // ensure returned path includes basePath
+        let finalPath = urlObj.pathname;
+        if (basePath) {
+          if (!finalPath.startsWith(basePath + '/') && finalPath !== basePath) {
+            finalPath = `${basePath}${finalPath.startsWith('/') ? '' : '/'}${finalPath}`;
+          }
+        }
+        // rebuild using base.origin to ensure protocol matches BACKEND_BASE (e.g., https)
+        const finalUrl = `${base.origin}${finalPath}${urlObj.search || ''}${urlObj.hash || ''}`;
+        return encodeURI(finalUrl);
+      }
+
+      // Different host: return as-is (encoded)
+      return encodeURI(urlObj.toString());
+    } catch (e) {
+      try { return encodeURI(String(rawUrl)); } catch { return String(rawUrl); }
+    }
+  };
+
+  // ---------- Download remote to local cache (fallback) ----------
+  const downloadRemoteToLocal = async (url: string) => {
+    try {
+      if (!url) return null;
+      // derive filename
+      const parts = url.split('/').filter(Boolean);
+      let filename = parts.length ? parts[parts.length - 1] : `img_${Date.now()}.jpg`;
+      filename = sanitizeFilename(filename);
+      const dest = `${RNFS.CachesDirectoryPath}/${filename}`;
+
+      // if already exists, return path
+      const exists = await RNFS.exists(dest);
+      if (exists) {
+        return Platform.OS === 'android' ? `file://${dest}` : dest;
+      }
+
+      const download = RNFS.downloadFile({ fromUrl: url, toFile: dest });
+      const res = await download.promise;
+      if (res && (res.statusCode === 200 || res.statusCode === 201)) {
+        return Platform.OS === 'android' ? `file://${dest}` : dest;
+      } else {
+        // cleanup if partial file exists
+        try { if (await RNFS.exists(dest)) await RNFS.unlink(dest); } catch {}
+        return null;
+      }
+    } catch (e) {
+      console.warn('downloadRemoteToLocal error', e);
+      return null;
+    }
+  };
+
+  // helper to safe-encode image URIs for RN Image (avoid double-encoding)
+  const safeImageUri = (uri?: string | null) => {
+    if (!uri) return uri;
+    try {
+      if (uri.includes('%')) return uri;
+      return encodeURI(uri);
+    } catch (e) {
+      return uri;
+    }
+  };
+
+  const uploadFileToServer = async (uri: string, filename: string, mimeType: string, token?: string | null) => {
+    try {
+      if (!token) {
+        return { ok: false, status: 401, message: 'No token' };
+      }
+      const form = new FormData();
+      // @ts-ignore - React Native FormData file object
+      form.append('file', {
+        uri,
+        type: mimeType,
+        name: filename,
+      });
+
+      const res = await fetch(`${BACKEND_BASE}/api/user/upload`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          // Do NOT set Content-Type; let RN set the multipart boundary
+        },
+        body: form,
+      });
+
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        return { ok: false, status: res.status, message: (json && json.message) || 'Upload failed', raw: json };
+      }
+
+      // backend returns file.url in our earlier server code OR returns direct url
+      let fileUrl = json?.file?.url || json?.url || (json && (json.file || {}).url) || null;
+      if (!fileUrl && json && typeof json === 'string') {
+        fileUrl = json;
+      }
+
+      // Normalize returned URL (always use BACKEND_BASE origin + path if host matches)
+      const cleaned = cleanReturnedUrl(fileUrl);
+      return { ok: true, status: res.status, data: { file: { url: cleaned } }, raw: json };
+    } catch (e: any) {
+      console.warn('uploadFileToServer error', e);
+      return { ok: false, status: 500, message: e.message || 'Upload error' };
+    }
+  };
+
+  // --- image pick handler (upload if logged in) ---
   const pickImageForMember = async (memberId: string | null, mode: 'avatar' | 'album' = 'album'): Promise<string | null> => {
     try {
       const res = await launchImageLibrary({
@@ -306,15 +593,13 @@ const GiaPhaScreen: React.FC = () => {
       const asset = res.assets && res.assets[0];
       if (!asset || !asset.uri) return null;
       const uri = asset.uri;
-
-      // If adding a new member (memberId null), just return the uri so Add modal can set memberForm
-      if (!memberId) {
-        return uri;
-      }
-
-      // Build nextMembers and update both state and selectedMember for immediate sync (no stale UI)
-      setFamilyMembers(prev => {
-        const next = prev.map(m => {
+      // if no login -> alert and keep local-only behavior
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để upload ảnh lên server.');
+        // fallback: keep local uri in app storage
+        if (!memberId) return uri;
+        const nextMembers = familyMembers.map(m => {
           if (m.id !== memberId) return m;
           const existingAlbums = Array.isArray(m.albums) ? [...m.albums] : [];
           if (!existingAlbums.includes(uri)) existingAlbums.push(uri);
@@ -324,17 +609,250 @@ const GiaPhaScreen: React.FC = () => {
             return { ...m, albums: existingAlbums };
           }
         });
-        // update selectedMember to the freshest object so UI reading selectedMember shows updated albums/avatar
-        const fresh = next.find(mm => mm.id === memberId) || null;
+        setFamilyMembers(nextMembers);
+        const fresh = nextMembers.find(mm => mm.id === memberId) || null;
         setSelectedMember(fresh);
-        return next;
+        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+        return uri;
+      }
+
+      // create filename that includes memberId
+      const ext = getExtensionFromMimeOrUri(asset.type, uri);
+      let baseName = memberId ? `${memberId}_giapha` : `new_${Date.now()}_giapha`;
+      baseName = sanitizeFilename(baseName);
+      const filename = `${baseName}${ext}`;
+
+      const mimeType = asset.type || 'image/jpeg';
+      const up = await uploadFileToServer(uri, filename, mimeType, token);
+      if (!up.ok) {
+        Alert.alert('Upload thất bại', up.message || 'Không thể upload ảnh');
+        return null;
+      }
+      let fileUrl = up.data?.file?.url || null;
+      if (!fileUrl) {
+        Alert.alert('Upload thất bại', 'Server không trả về đường dẫn file');
+        return null;
+      }
+
+      // Ensure normalization enforced (in case server sent raw http path)
+      try {
+        fileUrl = cleanReturnedUrl(fileUrl) || fileUrl;
+      } catch (e) {
+        // ignore and keep original
+      }
+
+      // Try to download to local cache for display (fallback if remote doesn't load in RN Image)
+      let displayUrl: string | null = null;
+      try {
+        const dl = await downloadRemoteToLocal(fileUrl);
+        if (dl) {
+          displayUrl = dl; // file://... or local path
+        } else {
+          displayUrl = fileUrl; // fallback to remote
+        }
+      } catch (e) {
+        displayUrl = fileUrl;
+      }
+      console.log('📌 File URL received from server:', fileUrl);
+      console.log('📌 Display URL used in app (may be local):', displayUrl);
+
+      if (!memberId) {
+        // when adding a new member, return displayUrl so modal can set avatar field
+        return displayUrl || fileUrl;
+      }
+
+      // Save URL into member albums/avatar (prefer storing the remote canonical URL but set avatar to displayUrl for immediate UI)
+      const nextMembers = familyMembers.map(m => {
+        if (m.id !== memberId) return m;
+        const existingAlbums = Array.isArray(m.albums) ? [...m.albums] : [];
+        // prefer storing remote canonical URL into albums list if not present
+        if (!existingAlbums.includes(fileUrl)) existingAlbums.push(fileUrl);
+        if (mode === 'avatar') {
+          // set avatar to display url (local path) so RN Image can display immediately
+          return { ...m, avatar: displayUrl || fileUrl, albums: existingAlbums };
+        } else {
+          return { ...m, albums: existingAlbums };
+        }
       });
 
-      // return uri as confirmation to caller
-      return uri;
+      setFamilyMembers(nextMembers);
+      const fresh = nextMembers.find(mm => mm.id === memberId) || null;
+      setSelectedMember(fresh);
+      try {
+        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+      } catch (e) {
+        console.warn('persist family (pickImage) error', e);
+      }
+
+      return displayUrl || fileUrl;
     } catch (e) {
       console.warn('pickImage error', e);
       Alert.alert('Lỗi', 'Không thể chọn ảnh');
+      return null;
+    }
+  };
+
+  // --- RECORDING AUDIO & UPLOAD ---
+  // startRecording -> will create file in app storage
+  const startRecordingForMember = async (memberId: string) => {
+    if (!memberId) {
+      Alert.alert('Lỗi', 'Vui lòng chọn thành viên trước khi ghi âm.');
+      return;
+    }
+    try {
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để upload ghi âm lên server.');
+        return;
+      }
+
+      setIsRecording(true);
+
+      // path: use cache dir
+      const path = Platform.select({
+        ios: `${RNFS.DocumentDirectoryPath}/record_${Date.now()}.m4a`,
+        android: `${RNFS.ExternalCachesDirectoryPath}/record_${Date.now()}.mp4`,
+      }) as string;
+
+      // start recorder (AudioRecorderPlayer will create file at given path)
+      await audioRecorderPlayer.startRecorder(path);
+      audioRecorderPlayer.addRecordBackListener((e) => {
+        // optional: update UI (duration)
+        return;
+      });
+
+      setCurrentRecordPath(path);
+    } catch (e) {
+      console.warn('startRecording error', e);
+      setIsRecording(false);
+      Alert.alert('Lỗi', 'Không thể bắt đầu ghi âm. Kiểm tra quyền Microphone.');
+    }
+  };
+
+  const stopRecordingAndUpload = async (memberId: string) => {
+    if (!isRecording) return null;
+    try {
+      const result = await audioRecorderPlayer.stopRecorder();
+      audioRecorderPlayer.removeRecordBackListener();
+      setIsRecording(false);
+      const recordedPath = result || currentRecordPath;
+      setCurrentRecordPath(null);
+
+      if (!recordedPath) {
+        Alert.alert('Lỗi', 'Không tìm thấy file ghi âm');
+        return null;
+      }
+
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để upload ghi âm lên server.');
+        return null;
+      }
+
+      // mime type for uploaded audio; choose a generic audio/mp4 or audio/m4a
+      const filename = `record_${Date.now()}.m4a`;
+      const mimeType = 'audio/m4a';
+
+      // On Android path might not have file:// prefix; ensure uri is correct for fetch
+      const uri = Platform.OS === 'android' && !recordedPath.startsWith('file://') ? `file://${recordedPath}` : recordedPath;
+
+      const up = await uploadFileToServer(uri, filename, mimeType, token);
+      if (!up.ok) {
+        Alert.alert('Upload thất bại', up.message || 'Không thể upload ghi âm');
+        return null;
+      }
+
+      let fileUrl = up.data?.file?.url || null;
+      if (!fileUrl) {
+        Alert.alert('Upload thất bại', 'Server không trả về đường dẫn file');
+        return null;
+      }
+
+      // Normalize and optionally download (similar logic to images)
+      try { fileUrl = cleanReturnedUrl(fileUrl) || fileUrl; } catch {}
+      // save to member audioNotes
+      const nextMembers = familyMembers.map(m => {
+        if (m.id !== memberId) return m;
+        const existing = Array.isArray(m.audioNotes) ? [...m.audioNotes] : [];
+        existing.push(fileUrl);
+        return { ...m, audioNotes: existing };
+      });
+
+      setFamilyMembers(nextMembers);
+      const fresh = nextMembers.find(mm => mm.id === memberId) || null;
+      setSelectedMember(fresh);
+      try {
+        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+      } catch (e) {
+        console.warn('persist family (audio) error', e);
+      }
+
+      Alert.alert('Đã upload', 'Ghi âm đã được upload và lưu vào hồ sơ thành viên.');
+      return fileUrl;
+    } catch (e) {
+      console.warn('stopRecordingAndUpload error', e);
+      setIsRecording(false);
+      Alert.alert('Lỗi', 'Không thể dừng ghi âm/upload');
+      return null;
+    }
+  };
+
+  // If you want to upload an existing audio file from library instead:
+  const pickAudioAndUploadForMember = async (memberId: string) => {
+    try {
+      // You may use a library to pick audio files; as a simple fallback, ask user to provide a file path
+      // Here we'll attempt to use image picker with audio (some platforms may not support)
+      const res = await launchImageLibrary({
+        mediaType: 'mixed',
+        selectionLimit: 1,
+      });
+      if (res.didCancel) return null;
+      const asset = res.assets && res.assets[0];
+      if (!asset || !asset.uri) return null;
+
+      const uri = asset.uri;
+      const filename = asset.fileName || `audio_${Date.now()}.m4a`;
+      const mimeType = asset.type || 'audio/m4a';
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để upload ghi âm lên server.');
+        return null;
+      }
+
+      const up = await uploadFileToServer(uri, filename, mimeType, token);
+      if (!up.ok) {
+        Alert.alert('Upload thất bại', up.message || 'Không thể upload ghi âm');
+        return null;
+      }
+
+      let fileUrl = up.data?.file?.url || null;
+      if (!fileUrl) {
+        Alert.alert('Upload thất bại', 'Server không trả về đường dẫn file');
+        return null;
+      }
+      try { fileUrl = cleanReturnedUrl(fileUrl) || fileUrl; } catch {}
+
+      const nextMembers = familyMembers.map(m => {
+        if (m.id !== memberId) return m;
+        const existing = Array.isArray(m.audioNotes) ? [...m.audioNotes] : [];
+        existing.push(fileUrl);
+        return { ...m, audioNotes: existing };
+      });
+
+      setFamilyMembers(nextMembers);
+      const fresh = nextMembers.find(mm => mm.id === memberId) || null;
+      setSelectedMember(fresh);
+      try {
+        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+      } catch (e) {
+        console.warn('persist family (audio) error', e);
+      }
+
+      Alert.alert('Đã upload', 'Ghi âm đã được upload và lưu vào hồ sơ thành viên.');
+      return fileUrl;
+    } catch (e) {
+      console.warn('pickAudioAndUploadForMember error', e);
+      Alert.alert('Lỗi', 'Không thể chọn/upload ghi âm');
       return null;
     }
   };
@@ -344,7 +862,6 @@ const GiaPhaScreen: React.FC = () => {
     if (!member) return;
     centerOnNode(member.id, 1.6);
     setTimeout(() => {
-      // ensure selectedMember is the latest object from familyMembers (to get updated avatar/albums)
       const freshest = familyMembers.find(m => m.id === member.id) || member;
       setSelectedMember(freshest);
       setShowMemberDetail(true);
@@ -367,7 +884,15 @@ const GiaPhaScreen: React.FC = () => {
     try {
       const payload = { ...memberForm, spouseId: memberForm.spouseId || undefined, fatherId: memberForm.fatherId || undefined, motherId: memberForm.motherId || undefined, albums: memberForm.albums || [], audioNotes: memberForm.audioNotes || [] };
       const created = await apiCall.createMember(payload);
-      setFamilyMembers(prev => [...prev, created]);
+
+      const next = [...familyMembers, created];
+      setFamilyMembers(next);
+      try {
+        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
+      } catch (e) {
+        console.warn('persist family (add) error', e);
+      }
+
       setShowAddMemberModal(false);
       resetMemberForm();
       setInitialFitDone(false);
@@ -379,7 +904,14 @@ const GiaPhaScreen: React.FC = () => {
     if (!validateMemberForm(memberForm)) return;
     try {
       const updated = await apiCall.updateMember(selectedMember.id, memberForm);
-      setFamilyMembers(prev => prev.map(p => p.id === selectedMember.id ? { ...p, ...updated } : p));
+      const next = familyMembers.map(p => p.id === selectedMember.id ? { ...p, ...updated } : p);
+      setFamilyMembers(next);
+      try {
+        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
+      } catch (e) {
+        console.warn('persist family (update) error', e);
+      }
+
       setShowEditMemberModal(false);
       resetMemberForm();
       setInitialFitDone(false);
@@ -395,13 +927,20 @@ const GiaPhaScreen: React.FC = () => {
         text: 'Xóa', style: 'destructive', onPress: async () => {
           try {
             await apiCall.deleteMember(id);
-            setFamilyMembers(prev => prev.filter(m => m.id !== id).map(m => {
+            const next = familyMembers.filter(m => m.id !== id).map(m => {
               if (m.spouseId === id) return { ...m, spouseId: '' };
               const upd: any = { ...m };
               if (m.fatherId === id) upd.fatherId = '';
               if (m.motherId === id) upd.motherId = '';
               return upd;
-            }));
+            });
+            setFamilyMembers(next);
+            try {
+              await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
+            } catch (e) {
+              console.warn('persist family (delete) error', e);
+            }
+
             setMemorials(prev => prev.filter(r => r.memberId !== id));
             setTributes(prev => prev.filter(r => r.memberId !== id));
             if (selectedMember?.id === id) { setShowMemberDetail(false); resetMemberForm(); }
@@ -413,7 +952,6 @@ const GiaPhaScreen: React.FC = () => {
   };
 
   const openEditModal = (member: FamilyMember) => {
-    // use freshest member data from state
     const freshest = familyMembers.find(m => m.id === member.id) || member;
     setSelectedMember(freshest);
     setMemberForm({
@@ -468,15 +1006,58 @@ const GiaPhaScreen: React.FC = () => {
     return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
   };
 
-  const handleDeleteEvent = (id: string) => {
+  const handleDeleteEvent = async (id: string) => {
     Alert.alert('Xóa sự kiện', 'Bạn có chắc muốn xóa sự kiện này?', [
       { text: 'Hủy', style: 'cancel' },
       {
-        text: 'Xóa', style: 'destructive', onPress: () => {
-          setEvents(prev => prev.filter(e => e.id !== id));
+        text: 'Xóa', style: 'destructive', onPress: async () => {
+          try {
+            const ev = events.find(e => e.id === id);
+            if (ev && ev.notifyId) {
+              await cancelScheduledNotificationById(ev.notifyId);
+            }
+            const next = events.filter(e => e.id !== id);
+            setEvents(next);
+            await AsyncStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(next));
+          } catch (e) {
+            console.warn('delete event error', e);
+          }
         }
       }
     ]);
+  };
+
+  // ADD event from MemberModals (or events tab)
+  const handleAddEvent = async () => {
+    if (!eventForm || !eventForm.title || !eventForm.date) {
+      Alert.alert('Lỗi', 'Vui lòng nhập tiêu đề và chọn ngày cho sự kiện.');
+      return;
+    }
+    try {
+      const payload = { ...eventForm };
+      const created = await apiCall.createEvent(payload);
+      await createNotifeeChannel();
+      const notifyId = await scheduleLocalNotificationForEvent({ ...created, title: created.title, date: created.date, time: created.time });
+      const createdWithNotify = { ...created, notifyId: notifyId || null };
+      const next = [createdWithNotify, ...events];
+      setEvents(next);
+      await AsyncStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(next));
+      setShowEventModal(false);
+      setEventForm({ ...DEFAULT_EVENT_FORM, memberId: eventForm.memberId || '' });
+      Alert.alert('Đã tạo', 'Sự kiện đã được lưu và (nếu khả dụng) lập lịch thông báo.');
+    } catch (e) {
+      console.warn('add event error', e);
+      Alert.alert('Lỗi', 'Không thể tạo sự kiện');
+    }
+  };
+
+  // center on a specific node and open event modal (used by detail quick action)
+  const openEventForMember = (member?: FamilyMember) => {
+    if (!member) return;
+    setShowEventModal(true);
+    const today = new Date();
+    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    setEventForm({ ...DEFAULT_EVENT_FORM, title: `Giỗ ${member.name}`, date: iso, memberId: member.id });
   };
 
   return (
@@ -598,7 +1179,12 @@ const GiaPhaScreen: React.FC = () => {
                         {member.avatar ? (
                           // eslint-disable-next-line @typescript-eslint/ban-ts-comment
                           // @ts-ignore
-                          <Image source={{ uri: member.avatar }} style={{ width: 64, height: 64, borderRadius: 32 }} />
+                          <Image
+                            source={{ uri: safeImageUri(member.avatar) }}
+                            style={{ width: 64, height: 64, borderRadius: 32 }}
+                            onLoad={() => console.log('Image loaded for member', member.id, member.avatar)}
+                            onError={(e) => console.warn('Image load error', member.id, member.avatar, e.nativeEvent)}
+                          />
                         ) : (
                           <Text style={{ fontSize: 20, color: '#fff', fontWeight: '700' }}>{renderInitials(member.name)}</Text>
                         )}
@@ -636,7 +1222,7 @@ const GiaPhaScreen: React.FC = () => {
                   <View style={{ width: 8, height: 24, backgroundColor: RED, borderRadius: 4, marginRight: 8 }} />
                   <Text style={{ fontSize: 16, fontWeight: '700', color: MUTED_TEXT }}>Sự kiện & Ngày giỗ</Text>
                 </View>
-                <TouchableOpacity style={{ backgroundColor: RED, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }} onPress={() => setShowEventModal(true)}>
+                <TouchableOpacity style={{ backgroundColor: RED, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }} onPress={() => { setShowEventModal(true); setEventForm({ ...DEFAULT_EVENT_FORM }); }}>
                   <Text style={{ color: '#fff', fontWeight: '700' }}>+ Tạo</Text>
                 </TouchableOpacity>
               </View>
@@ -660,7 +1246,7 @@ const GiaPhaScreen: React.FC = () => {
                     <View style={{ flex: 1 }}>
                       <Text style={{ fontSize: 16, fontWeight: '700', color: '#1f2937' }}>{event.title}</Text>
                       <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>{event.date} {event.time ? `— ${event.time}` : ''}</Text>
-                      {event.notifyVia.length > 0 && <Text style={{ fontSize: 11, color: GOLD, marginTop: 4 }}>Thông báo: {event.notifyVia.join(', ').toUpperCase()}</Text>}
+                      {event.notifyVia && event.notifyVia.length > 0 && <Text style={{ fontSize: 11, color: GOLD, marginTop: 4 }}>Thông báo: {event.notifyVia.join(', ').toUpperCase()}</Text>}
                     </View>
                   </View>
                   <TouchableOpacity style={{ paddingHorizontal: 12, height: 40, justifyContent: 'center', alignItems: 'center', borderRadius: 8, backgroundColor: '#fff0f1' }} onPress={() => handleDeleteEvent(event.id)}>
@@ -707,15 +1293,18 @@ const GiaPhaScreen: React.FC = () => {
           handleAddTribute={() => {}}
           handleUpdateTribute={() => {}}
           handleDeleteTribute={() => {}}
-          handleAddEvent={() => {}}
-          handleDeleteEvent={() => {}}
+          handleAddEvent={handleAddEvent}
+          handleDeleteEvent={handleDeleteEvent}
           openEditModal={openEditModal}
           openMemberDetail={openMemberDetail}
           requestOpenMemorial={requestOpenMemorial}
           requestOpenTribute={requestOpenTribute}
 
-          // media handlers passed to MemberModals (no audio)
+          // media handlers passed to MemberModals
           pickImageForMember={pickImageForMember}
+          startRecordingForMember={startRecordingForMember}
+          stopRecordingAndUpload={stopRecordingAndUpload}
+          pickAudioAndUploadForMember={pickAudioAndUploadForMember}
         />
       </SafeAreaView>
     </>

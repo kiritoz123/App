@@ -14,6 +14,7 @@ import {
   ImageBackground,
   Platform,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { globalStyles } from '../styles/globalStyles';
 import Header from '../components/Header';
 import VideoEmbed from '../components/VideoEmbed';
@@ -99,7 +100,6 @@ const DateBlock = ({ gregorian, lunar }) => (
   </View>
 );
 
-/* FIXED: BannerSlider without Animated - use simple ScrollView and static dots with manual index */
 const BannerSlider = ({ banners }) => {
   const [currentIndex, setCurrentIndex] = useState(0);
   const scrollRef = useRef(null);
@@ -161,6 +161,8 @@ const BannerSlider = ({ banners }) => {
   );
 };
 
+const NOTIF_SHOWN_KEY = 'ThongTinScreen:notificationShown:v1';
+
 const ThongTinScreen = ({ onNavigate }) => {
   const [showVideoInline, setShowVideoInline] = useState(false);
   const [notifVisible, setNotifVisible] = useState(false);
@@ -168,7 +170,6 @@ const ThongTinScreen = ({ onNavigate }) => {
   const [holidays, setHolidays] = useState(FALLBACK_HOLIDAYS);
   const [loading, setLoading] = useState(true);
 
-  // FIXED: Mounted ref
   const isMountedRef = useRef(true);
   useEffect(() => {
     isMountedRef.current = true;
@@ -176,10 +177,27 @@ const ThongTinScreen = ({ onNavigate }) => {
   }, []);
 
   useEffect(() => {
-    const timeout = setTimeout(() => {
-      if (isMountedRef.current) setNotifVisible(true);
-    }, 700);
-    return () => clearTimeout(timeout);
+    let active = true;
+    const checkAndShow = async () => {
+      try {
+        const shown = await AsyncStorage.getItem(NOTIF_SHOWN_KEY);
+        if (!shown && active && isMountedRef.current) {
+          setTimeout(async () => {
+            if (!active || !isMountedRef.current) return;
+            setNotifVisible(true);
+            try {
+              await AsyncStorage.setItem(NOTIF_SHOWN_KEY, '1');
+            } catch (e) {
+              console.warn('AsyncStorage set error', e);
+            }
+          }, 700);
+        }
+      } catch (e) {
+        console.warn('AsyncStorage get error', e);
+      }
+    };
+    checkAndShow();
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -187,13 +205,10 @@ const ThongTinScreen = ({ onNavigate }) => {
     const load = async () => {
       setLoading(true);
       try {
-        // use Promise.allSettled so one endpoint failing doesn't block the other
         const [b, f] = await Promise.allSettled([API.getBanners(), API.getFestivals()]);
         if (!mounted) return;
 
-        // banners
         if (b.status === 'fulfilled' && Array.isArray(b.value) && b.value.length) {
-          // map and ensure image exists (fall back to fallback banner images if needed)
           const mapped = b.value.map((x, i) => ({
             id: x.id?.toString?.() || String(Math.random()),
             title: x.title || x.name || '',
@@ -202,11 +217,9 @@ const ThongTinScreen = ({ onNavigate }) => {
           }));
           setBanners(mapped);
         } else {
-          // keep fallback banners
           setBanners(FALLBACK_BANNERS);
         }
 
-        // festivals / holidays
         if (f.status === 'fulfilled' && Array.isArray(f.value) && f.value.length) {
           const mappedH = f.value.map((h, i) => ({
             id: h.id ?? i,
@@ -215,7 +228,6 @@ const ThongTinScreen = ({ onNavigate }) => {
             lunarDate: h.lunarDate || h.lunar || '',
             image: h.image || h.cover || FALLBACK_HOLIDAYS[i % FALLBACK_HOLIDAYS.length].image,
             color: h.color || FALLBACK_HOLIDAYS[i % FALLBACK_HOLIDAYS.length].color,
-            // keep raw for detail screen compatibility if available
             raw: h,
           }));
           setHolidays(mappedH);
@@ -224,7 +236,6 @@ const ThongTinScreen = ({ onNavigate }) => {
         }
       } catch (e) {
         console.warn('Load banners/festivals error:', e);
-        // in case of unexpected error, keep fallbacks
         setBanners(FALLBACK_BANNERS);
         setHolidays(FALLBACK_HOLIDAYS);
       } finally {
@@ -239,7 +250,18 @@ const ThongTinScreen = ({ onNavigate }) => {
     return (
       <SafeAreaView style={globalStyles.container}>
         <StatusBar barStyle="dark-content" backgroundColor={BEIGE} />
-        <Header onAccountPress={() => {}} onSearchPress={() => {}} />
+        <Header
+          onAccountPress={() => onNavigate && onNavigate('account')}
+          onSearchPress={(q?: string) => {
+            // nếu có từ khóa thì điều hướng tới HuongDanLoiKhanScreen với query param
+            if (q && q.trim().length > 0) {
+              onNavigate && onNavigate('huongdanloikhan', { query: q.trim() });
+            } else {
+              // nếu không có từ khóa, điều hướng tới huongdanloikhan rỗng (hoặc màn tìm chung nếu bạn muốn)
+              onNavigate && onNavigate('huongdanloikhan', { query: '' });
+            }
+          }}
+        />
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
           <ActivityIndicator size="large" color={PRIMARY} />
         </View>
@@ -250,7 +272,17 @@ const ThongTinScreen = ({ onNavigate }) => {
   return (
     <SafeAreaView style={globalStyles.container}>
       <StatusBar barStyle="dark-content" backgroundColor={BEIGE} />
-      <Header onAccountPress={() => {}} onSearchPress={() => {}} />
+      {/* CHỈ 1 HEADER DUY NHẤT */}
+      <Header
+        onAccountPress={() => onNavigate && onNavigate('account')}
+        onSearchPress={(q?: string) => {
+          // Khi người dùng submit tìm từ Header ở màn Thông tin,
+          // điều hướng tới màn HuongDanLoiKhan và truyền param { query: '...' }.
+          const trimmed = typeof q === 'string' ? q.trim() : '';
+          onNavigate && onNavigate('huongdanloikhan', { query: trimmed });
+        }}
+      />
+      
       <ScrollView style={globalStyles.scrollContainer}>
         <View style={[globalStyles.sectionHeader, { marginTop: 6 }]}>
           <View style={[globalStyles.sectionIndicator, { backgroundColor: PRIMARY }]} />
@@ -391,7 +423,7 @@ const localStyles = StyleSheet.create({
   },
 
   holidayCard: {
-    width: '48%',
+    width: 160,
     backgroundColor: '#fff',
     borderRadius: 12,
     padding: 10,

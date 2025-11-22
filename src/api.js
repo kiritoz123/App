@@ -3,7 +3,7 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const BASE_URL = (typeof process !== 'undefined' && process.env.API_URL) ? process.env.API_URL : 'http://54.91.74.62:4000';
+const BASE_URL = (typeof process !== 'undefined' && process.env.API_URL) ? process.env.API_URL : 'https://wibu.tokyo/kinhle';
 // Note: on Android emulator use 10.0.2.2 to reach localhost; on device or iOS adjust accordingly.
 
 const client = axios.create({
@@ -72,12 +72,25 @@ export default {
   },
 
   // Auth helpers for mobile (login)
-    async register(name, email, password) {
+  async register(name, email, password) {
     const res = await client.post('/api/auth/register', { name, email, password });
     return res.data;
   },
   async login(email, password) {
     const res = await client.post('/api/auth/login', { email, password });
+    return res.data;
+  },
+  
+  // Get user profile (requires token)
+  async getUserProfile(token) {
+    const headers = token ? { Authorization: `Bearer ${token}` } : await getAuthHeader();
+    const res = await client.get('/api/auth/me', { headers });
+    // API returns {success: true, data: {user object}}
+    return res.data?.data || res.data;
+  },
+  
+  async getBlogs() {
+    const res = await client.get('/api/public/blogs');
     return res.data;
   },
 };

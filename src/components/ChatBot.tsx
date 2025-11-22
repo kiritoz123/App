@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Animated,
+  Dimensions,
+  Easing,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -19,8 +22,32 @@ interface Message {
   createdAt: number;
 }
 
-const ChatBot: React.FC = () => {
-  const [open, setOpen] = useState<boolean>(false);
+interface ChatBotProps {
+  primaryColor?: string;
+  panelBottomOffset?: number; // Panel sẽ bám cách đáy bao nhiêu px (đặt trên TabBar)
+  tabBottomOffset?: number; // Thanh mỏng sẽ bám cách đáy bao nhiêu px (thường là 24)
+}
+
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const PANEL_WIDTH = Math.min(360, Math.round(SCREEN_WIDTH * 0.86));
+const PANEL_HEIGHT = 420;
+
+/*
+ Behavior:
+ - Collapsed: only a thin vertical tab (small bar) sticks to the right bottom (tabBottomOffset).
+ - Tap thin bar -> it pulls out a circular chat icon.
+ - Tap chat icon -> chat panel is mounted and slides in from the right, anchored above the TabBar (panelBottomOffset).
+ - Close panel -> panel slides out, icon hides back, then returns to thin bar.
+*/
+
+const ChatBot: React.FC<ChatBotProps> = ({
+  primaryColor = '#4f46e5',
+  panelBottomOffset = 90,
+  tabBottomOffset = 24,
+}) => {
+  // 0 = collapsed thin bar, 1 = icon revealed, 2 = panel open
+  const [stage, setStage] = useState<number>(0);
+  const [showPanel, setShowPanel] = useState<boolean>(false); // panel not rendered until true
   const [input, setInput] = useState<string>('');
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -33,24 +60,113 @@ const ChatBot: React.FC = () => {
 
   const scrollRef = useRef<ScrollView | null>(null);
 
+  // animation values:
+  // revealAnim: 0 = icon hidden, 1 = icon fully pulled out
+  const revealAnim = useRef(new Animated.Value(0)).current;
+  // panelX: PANEL_WIDTH (offscreen) -> 0 (onscreen)
+  const panelX = useRef(new Animated.Value(PANEL_WIDTH)).current;
+
   useEffect(() => {
-    // scroll to bottom khi mở cửa sổ
-    if (open) {
+    if (stage === 2 && showPanel) {
       setTimeout(() => {
         scrollRef.current?.scrollToEnd({ animated: true });
-      }, 50);
+      }, 80);
     }
-  }, [open]);
+  }, [messages, stage, showPanel]);
 
-  useEffect(() => {
-    // scroll khi có message mới
-    setTimeout(() => {
-      scrollRef.current?.scrollToEnd({ animated: true });
-    }, 80);
-  }, [messages]);
+  const pullOutIcon = () => {
+    Animated.timing(revealAnim, {
+      toValue: 1,
+      duration: 300,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => setStage(1));
+  };
 
-  const toggleOpen = () => {
-    setOpen((v) => !v);
+  const hideIcon = (cb?: () => void) => {
+    Animated.timing(revealAnim, {
+      toValue: 0,
+      duration: 260,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => {
+      setStage(0);
+      if (cb) cb();
+    });
+  };
+
+  const openPanel = () => {
+    // mount panel first so animation has a node to animate
+    setShowPanel(true);
+    // ensure panel is mounted then animate
+    requestAnimationFrame(() => {
+      setStage(2);
+      panelX.setValue(PANEL_WIDTH);
+      Animated.parallel([
+        Animated.timing(panelX, {
+          toValue: 0,
+          duration: 360,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(revealAnim, {
+          toValue: 0.7, // slight visual tuck while panel open
+          duration: 260,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    });
+  };
+
+  const closePanel = () => {
+    Keyboard.dismiss();
+    Animated.parallel([
+      Animated.timing(panelX, {
+        toValue: PANEL_WIDTH,
+        duration: 320,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(revealAnim, {
+        toValue: 0,
+        duration: 260,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      // unmount panel after animation completes
+      setShowPanel(false);
+      setStage(0);
+    });
+  };
+
+  const onPressThinBar = () => {
+    if (stage === 0) {
+      pullOutIcon();
+      return;
+    }
+    if (stage === 1) {
+      // hide icon back to thin bar
+      hideIcon();
+      return;
+    }
+    if (stage === 2) {
+      // if panel somehow open and user tapped thin bar, close panel
+      closePanel();
+      return;
+    }
+  };
+
+  const onPressIcon = () => {
+    if (stage === 1) {
+      openPanel();
+      return;
+    }
+    if (stage === 2) {
+      closePanel();
+      return;
+    }
   };
 
   const sendMessage = () => {
@@ -66,7 +182,6 @@ const ChatBot: React.FC = () => {
     setInput('');
     Keyboard.dismiss();
 
-    // fake bot reply
     setTimeout(() => {
       const reply: Message = {
         id: `bot-${Date.now()}`,
@@ -79,7 +194,6 @@ const ChatBot: React.FC = () => {
   };
 
   const generateBotReply = (userText: string) => {
-    // placeholder trả lời tự động, bạn có thể tích hợp API ở đây
     if (/xin chào|hi|hello/i.test(userText)) {
       return 'Chào bạn! Mình có thể giúp gì cho bạn hôm nay?';
     }
@@ -89,84 +203,113 @@ const ChatBot: React.FC = () => {
     return `Bạn đã gửi: "${userText}". (Đây là phản hồi mẫu — tích hợp backend để thông minh hơn)`;
   };
 
-  if (!open) {
-    // FIXED: Only show fab when closed
-    return (
-      <View style={styles.fabContainer} pointerEvents="box-none">
-        <TouchableOpacity style={styles.fab} onPress={toggleOpen}>
-          <Text style={styles.fabIcon}>💬</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
+  // animated styles for thin bar -> icon pull effect
+  const iconTranslateX = revealAnim.interpolate({
+    inputRange: [0, 1],
+    // icon is initially off-screen to the right by 56px, then slides left into place
+    outputRange: [56, 0],
+  });
+  const iconOpacity = revealAnim.interpolate({
+    inputRange: [0, 0.4, 1],
+    outputRange: [0, 0.6, 1],
+  });
+  const arrowTranslateX = revealAnim.interpolate({
+    inputRange: [0, 1],
+    // arrow slides left slightly as icon appears
+    outputRange: [0, -18],
+  });
+  const arrowOpacity = revealAnim.interpolate({
+    inputRange: [0, 0.8, 1],
+    outputRange: [1, 0.5, 0],
+  });
+
+  const panelStyle = { transform: [{ translateX: panelX }] };
 
   return (
     <>
-      {/* Chat panel - FIXED: Fixed height without animation */}
-      <View
-        style={[
-          styles.panelContainer,
-          {
-            height: 420,
-            opacity: 1,
-          },
-        ]}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.panelInner}
+      {/* Panel is only mounted when showPanel is true, anchored above TabBar using panelBottomOffset */}
+      {showPanel && (
+        <Animated.View
+          style={[
+            styles.panelContainer,
+            panelStyle,
+            { width: PANEL_WIDTH, height: PANEL_HEIGHT, right: 8, bottom: panelBottomOffset },
+          ]}
         >
-          <View style={styles.header}>
-            <Text style={styles.headerTitle}>Trợ lý</Text>
-            <Pressable onPress={toggleOpen} style={styles.closeBtn}>
-              <Text style={styles.closeText}>×</Text>
-            </Pressable>
-          </View>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.panelInner}>
+            <View style={[styles.header, { backgroundColor: primaryColor }]}>
+              <Text style={styles.headerTitle}>Trợ lý</Text>
+              <Pressable onPress={closePanel} style={styles.closeBtn}>
+                <Text style={styles.closeText}>×</Text>
+              </Pressable>
+            </View>
 
-          <ScrollView
-            ref={(r) => (scrollRef.current = r)}
-            style={styles.messagesContainer}
-            contentContainerStyle={styles.messagesContent}
-          >
-            {messages.map((m) => (
-              <View
-                key={m.id}
-                style={[
-                  styles.messageBubble,
-                  m.from === 'user' ? styles.userBubble : styles.botBubble,
-                ]}
-              >
-                <Text style={m.from === 'user' ? styles.userText : styles.botText}>
-                  {m.text}
-                </Text>
-                <Text style={styles.timeText}>
-                  {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </Text>
-              </View>
-            ))}
-          </ScrollView>
+            <ScrollView
+              ref={(r) => (scrollRef.current = r)}
+              style={styles.messagesContainer}
+              contentContainerStyle={styles.messagesContent}
+            >
+              {messages.map((m) => (
+                <View key={m.id} style={[styles.messageBubble, m.from === 'user' ? styles.userBubble : styles.botBubble]}>
+                  <Text style={m.from === 'user' ? styles.userText : styles.botText}>{m.text}</Text>
+                  <Text style={styles.timeText}>
+                    {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
 
-          <View style={styles.inputRow}>
-            <TextInput
-              placeholder="Gõ tin nhắn..."
-              value={input}
-              onChangeText={setInput}
-              style={styles.input}
-              onSubmitEditing={sendMessage}
-              returnKeyType="send"
-            />
-            <TouchableOpacity style={styles.sendBtn} onPress={sendMessage}>
-              <Text style={styles.sendText}>Gửi</Text>
-            </TouchableOpacity>
-          </View>
-        </KeyboardAvoidingView>
-      </View>
+            <View style={styles.inputRow}>
+              <TextInput
+                placeholder="Gõ tin nhắn..."
+                value={input}
+                onChangeText={setInput}
+                style={styles.input}
+                onSubmitEditing={sendMessage}
+                returnKeyType="send"
+              />
+              <TouchableOpacity style={[styles.sendBtn, { backgroundColor: primaryColor }]} onPress={sendMessage}>
+                <Text style={styles.sendText}>Gửi</Text>
+              </TouchableOpacity>
+            </View>
+          </KeyboardAvoidingView>
+        </Animated.View>
+      )}
 
-      {/* Floating button - hidden when open */}
-      <View style={styles.fabContainer} pointerEvents="box-none">
-        <TouchableOpacity style={styles.fab} onPress={toggleOpen}>
-          <Text style={styles.fabIcon}>💬</Text>
-        </TouchableOpacity>
+      {/* Right-edge thin bar and pulled icon; both anchored to bottom (tabBottomOffset) */}
+      <View pointerEvents="box-none" style={[styles.rightWrapper, { right: 8, bottom: tabBottomOffset }]}>
+        {/* Thin vertical bar (collapsed). Very narrow so it won't cover blog content */}
+        <Animated.View
+          pointerEvents={stage === 0 ? 'auto' : 'none'}
+          style={[
+            styles.thinBar,
+            {
+              transform: [{ translateX: arrowTranslateX }],
+              opacity: arrowOpacity,
+            },
+          ]}
+        >
+          <Pressable onPress={onPressThinBar} style={styles.fullFlex} android_ripple={{ color: 'rgba(0,0,0,0.06)' }}>
+            <Text style={styles.thinBarText}>⋯</Text>
+          </Pressable>
+        </Animated.View>
+
+        {/* Pulled chat icon (slides out when thinBar pressed) */}
+        <Animated.View
+          pointerEvents={stage === 1 ? 'auto' : 'none'}
+          style={[
+            styles.pulledIconWrap,
+            {
+              transform: [{ translateX: iconTranslateX }],
+              opacity: iconOpacity,
+              backgroundColor: primaryColor,
+            },
+          ]}
+        >
+          <Pressable onPress={onPressIcon} style={styles.fullFlex} android_ripple={{ color: 'rgba(255,255,255,0.12)' }}>
+            <Text style={styles.iconText}>💬</Text>
+          </Pressable>
+        </Animated.View>
       </View>
     </>
   );
@@ -175,25 +318,21 @@ const ChatBot: React.FC = () => {
 const styles = StyleSheet.create({
   panelContainer: {
     position: 'absolute',
-    right: 16,
-    bottom: 90, // đặt cao hơn TabBar (tùy chỉnh nếu TabBar cao hơn)
-    width: 320,
     borderRadius: 12,
     backgroundColor: '#fff',
     shadowColor: '#000',
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.18,
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 12,
-    elevation: 8,
+    elevation: 14,
     overflow: 'hidden',
-    zIndex: 999,
+    zIndex: 2000,
   },
   panelInner: {
     flex: 1,
   },
   header: {
-    height: 48,
-    backgroundColor: '#4f46e5',
+    height: 52,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -202,6 +341,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     color: '#fff',
     fontWeight: '600',
+    fontSize: 16,
   },
   closeBtn: {
     width: 36,
@@ -217,27 +357,27 @@ const styles = StyleSheet.create({
   },
   messagesContainer: {
     flex: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     backgroundColor: '#f7f7fb',
   },
   messagesContent: {
-    paddingVertical: 10,
+    paddingVertical: 12,
   },
   messageBubble: {
     maxWidth: '80%',
     marginBottom: 10,
-    padding: 8,
-    borderRadius: 10,
+    padding: 10,
+    borderRadius: 12,
   },
   userBubble: {
     backgroundColor: '#2563eb',
     alignSelf: 'flex-end',
-    borderBottomRightRadius: 4,
+    borderBottomRightRadius: 6,
   },
   botBubble: {
     backgroundColor: '#e5e7eb',
     alignSelf: 'flex-start',
-    borderBottomLeftRadius: 4,
+    borderBottomLeftRadius: 6,
   },
   userText: {
     color: '#fff',
@@ -248,14 +388,14 @@ const styles = StyleSheet.create({
   timeText: {
     fontSize: 10,
     color: '#6b7280',
-    marginTop: 4,
+    marginTop: 6,
     alignSelf: 'flex-end',
   },
   inputRow: {
     height: 56,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     borderTopWidth: 1,
     borderTopColor: '#e6e6e6',
     backgroundColor: '#fff',
@@ -271,35 +411,72 @@ const styles = StyleSheet.create({
   sendBtn: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    backgroundColor: '#10b981',
     borderRadius: 8,
   },
   sendText: {
     color: '#fff',
     fontWeight: '600',
   },
-  fabContainer: {
+
+  // right-edge container
+  rightWrapper: {
     position: 'absolute',
-    right: 16,
-    bottom: 24,
-    zIndex: 1000,
+    width: 80,
+    height: 72,
+    zIndex: 3000,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    overflow: 'visible',
   },
-  fab: {
-    width: 56,
+
+  // thin bar (collapsed)
+  thinBar: {
+    position: 'absolute',
+    right: 0,
+    width: 18,
     height: 56,
-    borderRadius: 28,
-    backgroundColor: '#4f46e5',
+    borderRadius: 10,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e6e6e6',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.06,
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  thinBarText: {
+    fontSize: 14,
+    color: '#111827',
+    transform: [{ rotate: '90deg' }],
+  },
+
+  // pulled icon
+  pulledIconWrap: {
+    position: 'absolute',
+    right: 8,
+    width: 56,
+    height: 56,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 10,
-    elevation: 6,
+    elevation: 8,
   },
-  fabIcon: {
-    color: '#fff',
+  iconText: {
     fontSize: 22,
+    color: '#fff',
+  },
+
+  fullFlex: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
 

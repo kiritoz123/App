@@ -13,7 +13,6 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { globalStyles } from '../styles/globalStyles';
 import Header from '../components/Header';
 import Svg, { Rect, Path } from 'react-native-svg';
 import API from '../api';
@@ -32,12 +31,27 @@ const BookIcon = ({ size = 36, color = ACCENT }: any) => (
   </Svg>
 );
 
-const HuongDanLoiKhanScreen = ({ onNavigate }) => {
+const normalizeText = (v?: string) => {
+  if (!v) return '';
+  try {
+    return v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  } catch {
+    return String(v).toLowerCase();
+  }
+};
+
+interface Props {
+  onNavigate?: (screen: string, params?: any) => void;
+  onBack?: () => void;
+  initialQuery?: string | null;
+}
+
+const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) => {
   const [balance, setBalance] = useState(0);
-  const [saved, setSaved] = useState([]);
+  const [saved, setSaved] = useState<any[]>([]);
   const [query, setQuery] = useState('');
-  const [templates, setTemplates] = useState([]);
-  const [viewModal, setViewModal] = useState(null);
+  const [templates, setTemplates] = useState<any[]>([]);
+  const [viewModal, setViewModal] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [purchasing, setPurchasing] = useState(false);
 
@@ -45,6 +59,13 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
     loadLocal();
     loadRemoteTemplates();
   }, []);
+
+  // When initialQuery param arrives, set query so results are filtered immediately
+  useEffect(() => {
+    if (initialQuery && initialQuery.trim().length > 0) {
+      setQuery(initialQuery.trim());
+    }
+  }, [initialQuery]);
 
   const loadLocal = async () => {
     try {
@@ -62,9 +83,15 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
     try {
       const remote = await API.getPrayerTemplates();
       if (Array.isArray(remote) && remote.length) {
-        setTemplates(remote);
+        const mapped = remote.map((r: any, i: number) => ({
+          id: r.id ?? r._id ?? i,
+          title: r.title || r.name || r.heading || '',
+          occasion: r.occasion || r.event || r.category || '',
+          price: r.price ?? r.cost ?? 0,
+          content: r.content || r.body || r.description || '',
+        }));
+        setTemplates(mapped);
       } else {
-        // fallback to simple local set if backend empty
         setTemplates([
           { id: 1, title: 'Lời khấn Tết chuẩn', occasion: 'Tết Nguyên Đán', price: 10, content: 'Lời khấn Tết — nội dung mẫu chi tiết...' },
           { id: 2, title: 'Lời khấn cúng rằm', occasion: 'Rằm tháng', price: 6, content: 'Lời khấn cúng rằm — nội dung mẫu...' },
@@ -81,7 +108,7 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
     }
   };
 
-  const isPurchased = (t) => saved.some(s => s.title === t.title);
+  const isPurchased = (t: any) => saved.some(s => s.title === t.title);
 
   const promptLogin = () => {
     Alert.alert(
@@ -89,18 +116,17 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
       'Bạn cần đăng nhập để mua mẫu lời khấn. Muốn đăng nhập ngay bây giờ?',
       [
         { text: 'Hủy', style: 'cancel' },
-        { text: 'Đăng nhập', onPress: () => onNavigate('login') },
+        { text: 'Đăng nhập', onPress: () => onNavigate && onNavigate('login') },
       ]
     );
   };
 
-  const purchaseTemplate = async (t) => {
+  const purchaseTemplate = async (t: any) => {
     if (!t.price || t.price <= 0) {
       setViewModal(t);
       return;
     }
 
-    // Check token
     const token = await AsyncStorage.getItem('user_token');
     if (!token) {
       promptLogin();
@@ -109,7 +135,6 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
 
     setPurchasing(true);
     try {
-      // Prefer server-side purchase
       const res = await API.purchaseTemplate(t.id);
       if (res && res.balance !== undefined) {
         setBalance(res.balance);
@@ -118,10 +143,9 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
         setSaved(res.saved);
         await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(res.saved));
       } else {
-        // fallback: add locally
         const s = await AsyncStorage.getItem(SAVED_PRAYERS_KEY);
         const arr = s ? JSON.parse(s) : [];
-        if (!arr.find(a => a.title === t.title)) {
+        if (!arr.find((a: any) => a.title === t.title)) {
           arr.unshift({ title: t.title, content: t.content });
           await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(arr));
         }
@@ -135,7 +159,6 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
       setViewModal(t);
     } catch (err) {
       console.warn('purchase error', err);
-      // try offline wallet fallback
       try {
         const b = await AsyncStorage.getItem(BALANCE_KEY);
         const current = b ? Number(b) : 0;
@@ -147,7 +170,7 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
         await AsyncStorage.setItem(BALANCE_KEY, String(newBalance));
         const s = await AsyncStorage.getItem(SAVED_PRAYERS_KEY);
         const arr = s ? JSON.parse(s) : [];
-        if (!arr.find(a => a.title === t.title)) {
+        if (!arr.find((a: any) => a.title === t.title)) {
           arr.unshift({ title: t.title, content: t.content });
           await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(arr));
         }
@@ -163,15 +186,40 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
     }
   };
 
+  // small synonyms map so "văn khấn" matches "Lời khấn"
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeText((query || '').trim());
     if (!q) return templates;
-    return templates.filter(t => t.title.toLowerCase().includes(q) || t.occasion.toLowerCase().includes(q));
+
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const synonyms: Record<string, string[]> = { van: ['loi'], loi: ['van'] };
+    const variants = new Set<string>();
+    tokens.forEach((tk) => {
+      variants.add(tk);
+      if (synonyms[tk]) synonyms[tk].forEach(s => variants.add(s));
+    });
+    const vArr = Array.from(variants);
+
+    return templates.filter((t) => {
+      const title = normalizeText(t.title);
+      const occasion = normalizeText(t.occasion);
+      const content = normalizeText(t.content);
+      return vArr.some(v => title.includes(v) || occasion.includes(v) || content.includes(v));
+    });
   }, [query, templates]);
 
-  const openSavedPrayer = (title) => {
+  const openSavedPrayer = (title: string) => {
     const p = saved.find(s => s.title === title);
     if (p) setViewModal({ id: -1, title: p.title, occasion: '', price: 0, content: p.content });
+  };
+
+  // handle header search submit: if query present => setQuery, else navigate to global search
+  const handleHeaderSearch = (q?: string) => {
+    if (typeof q === 'string' && q.trim().length > 0) {
+      setQuery(q.trim());
+    } else {
+      onNavigate && onNavigate('search');
+    }
   };
 
   if (loading) {
@@ -186,10 +234,23 @@ const HuongDanLoiKhanScreen = ({ onNavigate }) => {
     <>
       <StatusBar barStyle="dark-content" backgroundColor={BEIGE} />
       <SafeAreaView style={[styles.safeArea, { backgroundColor: BEIGE }]}>
-        <Header onAccountPress={() => onNavigate('account')} onSearchPress={() => onNavigate('search')} />
+        <Header
+          onAccountPress={() => onNavigate && onNavigate('account')}
+          // keep header local search behavior: submit here updates query in this screen
+          onSearchPress={handleHeaderSearch}
+          onSearchChange={(q?: string) => {
+            setQuery(q ? q : '');
+          }}
+        />
 
         <View style={{ padding: 12 }}>
-          <TextInput placeholder="Tìm kiếm lời khấn hoặc dịp..." value={query} onChangeText={setQuery} style={styles.searchInput} placeholderTextColor="#9CA3AF" />
+          <TextInput
+            placeholder="Tìm kiếm lời khấn hoặc dịp..."
+            value={query}
+            onChangeText={setQuery}
+            style={styles.searchInput}
+            placeholderTextColor="#9CA3AF"
+          />
         </View>
 
         <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 140 }}>

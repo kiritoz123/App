@@ -21,13 +21,11 @@ type Node = {
 export function computeTreeLayout(familyMembers: FamilyMember[]) {
   const people = familyMembers;
   const byId = new Map(people.map(p => [p.id, p]));
-
   const coupleNodes = new Map<string, Node>();
   const soloNodes = new Map<string, Node>();
 
   // Collect parent groups - group children by their parents
   const childrenByParents = new Map<string, string[]>();
-  
   people.forEach(p => {
     if (p.fatherId || p.motherId) {
       const key = `${p.fatherId || 'none'}|${p.motherId || 'none'}`;
@@ -78,33 +76,31 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
       const alreadyInCoupleAsParent = Array.from(coupleNodes.values()).some(
         n => n.fatherId === p.id || n.motherId === p.id
       );
-      
       if (!alreadyInCoupleAsParent) {
         // Check for spouse
-        const spouse = people.find(s => 
-          s.id === p.spouseId && 
-          !s.fatherId && 
+        const spouse = people.find(s =>
+          s.id === p.spouseId &&
+          !s.fatherId &&
           !s.motherId
         );
-        
         if (spouse) {
           const key = [p.id, spouse.id].sort().join('|');
           if (!coupleNodes.has(key) && !soloNodes.has(p.id) && !soloNodes.has(spouse.id)) {
-            coupleNodes.set(key, { 
-              id: key, 
-              type: 'couple', 
-              fatherId: p.gender === 'male' ? p.id : spouse.id, 
+            coupleNodes.set(key, {
+              id: key,
+              type: 'couple',
+              fatherId: p.gender === 'male' ? p.id : spouse.id,
               motherId: p.gender === 'female' ? p.id : spouse.id,
-              childrenPersonIds: [] 
+              childrenPersonIds: []
             });
           }
         } else {
           if (!soloNodes.has(p.id)) {
-            soloNodes.set(p.id, { 
-              id: p.id, 
-              type: 'solo', 
-              personId: p.id, 
-              childrenPersonIds: [] 
+            soloNodes.set(p.id, {
+              id: p.id,
+              type: 'solo',
+              personId: p.id,
+              childrenPersonIds: []
             });
           }
         }
@@ -139,14 +135,12 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
   // Map children to their parent nodes
   nodes.forEach((node) => {
     const childNodeIds: string[] = [];
-    
     (node.childrenPersonIds || []).forEach(childId => {
       const childNodeId = personToNode.get(childId);
       if (childNodeId) {
         childNodeIds.push(childNodeId);
       }
     });
-    
     node.childrenNodeIds = Array.from(new Set(childNodeIds));
   });
 
@@ -181,7 +175,6 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
     const centerX = offsetX + width / 2;
     meta.xCenter = centerX;
     meta.level = level;
-
     const node = nodes.get(nodeId);
     const children = node?.childrenNodeIds || [];
     if (children.length > 0) {
@@ -202,12 +195,54 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
     cursor += w + HORIZONTAL_SPACING;
   });
 
+  // NEW: Handle orphans - members not connected to the tree (no path from roots)
+  const connectedPersons = new Set<string>();
+  const traverseConnected = (nodeId: string) => {
+    const node = nodes.get(nodeId);
+    if (!node) return;
+    if (node.type === 'couple') {
+      if (node.fatherId) connectedPersons.add(node.fatherId);
+      if (node.motherId) connectedPersons.add(node.motherId);
+    } else if (node.type === 'solo' && node.personId) {
+      connectedPersons.add(node.personId);
+    }
+    (node.childrenNodeIds || []).forEach(traverseConnected);
+  };
+  roots.forEach(traverseConnected);
+
+  const orphans = people.filter(p => !connectedPersons.has(p.id));
+  const orphanSpacing = HORIZONTAL_SPACING * 1.5; // Wider spacing for orphans
+  let orphanX = cursor + HORIZONTAL_SPACING * 2; // Start after main tree
+  const orphanOffset = NODE_WIDTH / 2; // Center orphan nodes
+
+  orphans.forEach(orphan => {
+    const orphanNodeId = `orphan-${orphan.id}`;
+    soloNodes.set(orphanNodeId, {
+      id: orphanNodeId,
+      type: 'solo',
+      personId: orphan.id,
+      childrenPersonIds: []
+    });
+    nodes.set(orphanNodeId, soloNodes.get(orphanNodeId)!);
+    personToNode.set(orphan.id, orphanNodeId);
+
+    // Position based on generation (y) and sequential x
+    const genLevel = orphan.generation || 1;
+    const y = (genLevel - 1) * (NODE_HEIGHT + VERTICAL_SPACING) + NODE_HEIGHT / 2;
+    const xCenter = orphanX + orphanOffset;
+    nodeMeta.set(orphanNodeId, { width: NODE_WIDTH, xCenter, level: genLevel });
+
+    // Update cursor for next orphan
+    orphanX += NODE_WIDTH + orphanSpacing;
+  });
+
   const personPositions = new Map<string, { x: number; y: number; person: FamilyMember }>();
   nodes.forEach((node, nodeId) => {
     const meta = nodeMeta.get(nodeId);
-    const level = meta?.level ?? 0;
+    if (!meta) return;
+    const level = meta.level ?? 0;
     const y = level * (NODE_HEIGHT + VERTICAL_SPACING) + NODE_HEIGHT / 2;
-    const center = meta!.xCenter!;
+    const center = meta.xCenter!;
     if (node.type === 'couple') {
       const father = node.fatherId ? byId.get(node.fatherId) : undefined;
       const mother = node.motherId ? byId.get(node.motherId) : undefined;
@@ -242,23 +277,20 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
       const childPos = personPositions.get(p.id);
       const fatherPos = p.fatherId ? personPositions.get(p.fatherId) : undefined;
       const motherPos = p.motherId ? personPositions.get(p.motherId) : undefined;
-      
       if (childPos && (fatherPos || motherPos)) {
         // Calculate midpoint between parents
-        const parentX = fatherPos && motherPos 
-          ? (fatherPos.x + motherPos.x) / 2 
+        const parentX = fatherPos && motherPos
+          ? (fatherPos.x + motherPos.x) / 2
           : (fatherPos?.x ?? motherPos!.x);
         const parentY = (fatherPos?.y ?? motherPos!.y);
-        
         // Check if this connection already exists
-        const connExists = connections.some(c => 
+        const connExists = connections.some(c =>
           c.type === 'parent-child' &&
           c.from.x === parentX &&
           c.from.y === parentY + NODE_HEIGHT / 2 &&
           c.to.x === childPos.x &&
           c.to.y === childPos.y - NODE_HEIGHT / 2
         );
-        
         if (!connExists) {
           connections.push({
             from: { x: parentX, y: parentY + NODE_HEIGHT / 2 },
@@ -297,7 +329,9 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
     minY = Math.min(minY, y - NODE_HEIGHT / 2);
     maxY = Math.max(maxY, y + NODE_HEIGHT / 2);
   });
+
   if (!isFinite(minX)) { minX = 0; maxX = NODE_WIDTH; minY = 0; maxY = NODE_HEIGHT; }
+
   const width = maxX - minX + 200;
   const height = maxY - minY + 200;
   const offsetX = -minX + 100;

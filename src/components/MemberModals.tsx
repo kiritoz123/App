@@ -1,5 +1,4 @@
-// MemberModals.tsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   View,
@@ -11,9 +10,13 @@ import {
   Alert,
   FlatList,
   ActivityIndicator,
+  SafeAreaView,
+  Platform,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { FamilyMember, Memorial, Tribute, Event } from '../screens/GiaPha/type';
 import { styles as sharedStyles } from '../screens/GiaPha/GiaPhaStyles';
+import { Calendar } from 'react-native-calendars';
 
 type Props = {
   showAddMemberModal: boolean;
@@ -66,8 +69,18 @@ type Props = {
   requestOpenMemorial: () => void;
   requestOpenTribute: () => void;
 
-  // media handlers from parent (no audio)
+  // media handlers from parent (images)
   pickImageForMember: (memberId: string | null, mode?: 'avatar'|'album') => Promise<string | null>;
+
+  // NEW: audio handlers (parent must pass)
+  startRecordingForMember?: (memberId: string) => Promise<void>;
+  stopRecordingAndUpload?: (memberId: string) => Promise<string | null>; // returns uploaded fileUrl or null
+  pickAudioAndUploadForMember?: (memberId: string) => Promise<string | null>; // pick audio file and upload
+};
+
+const STORAGE_KEYS = {
+  EVENTS: '@gia_pha_events_v1',
+  EVENT_DRAFT: '@gia_pha_event_draft_v1',
 };
 
 const MemberModals: React.FC<Props> = (props) => {
@@ -113,13 +126,23 @@ const MemberModals: React.FC<Props> = (props) => {
     requestOpenMemorial,
     requestOpenTribute,
     pickImageForMember,
+    startRecordingForMember,
+    stopRecordingAndUpload,
+    pickAudioAndUploadForMember,
   } = props;
 
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [isUploadingAudio, setIsUploadingAudio] = useState(false);
+  const [isRecordingLocal, setIsRecordingLocal] = useState(false); // simple local UI state
 
   // optimistic local lists so UI updates immediately even if backend / parent update is async
   const [localAlbums, setLocalAlbums] = useState<string[]>([]);
   const [optimisticMemorials, setOptimisticMemorials] = useState<Memorial[]>([]);
+  const [showDatePickerForEvent, setShowDatePickerForEvent] = useState(false);
+
+  // Local persistent events (fallback for persistence across tabs)
+  const [localEvents, setLocalEvents] = useState<Event[]>([]);
+  const [loadingLocalEvents, setLoadingLocalEvents] = useState(true);
 
   useEffect(() => {
     if (selectedMember) {
@@ -132,12 +155,114 @@ const MemberModals: React.FC<Props> = (props) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMember]);
 
+  // Load persisted events and draft on mount
+  useEffect(() => {
+    let mounted = true;
+    const load = async () => {
+      try {
+        const raw = await AsyncStorage.getItem(STORAGE_KEYS.EVENTS);
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (mounted) {
+          setLocalEvents(Array.isArray(parsed) ? parsed : []);
+        }
+
+        // restore draft if exists and modal is opening
+        const draftRaw = await AsyncStorage.getItem(STORAGE_KEYS.EVENT_DRAFT);
+        const draft = draftRaw ? JSON.parse(draftRaw) : null;
+        if (mounted && draft && !showEventModal) {
+          // keep draft saved but do not auto-open; parent will open modal when user requests
+        }
+      } catch (e) {
+        console.warn('Failed to load local events', e);
+      } finally {
+        if (mounted) setLoadingLocalEvents(false);
+      }
+    };
+    load();
+    return () => { mounted = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // When parent memorials update, remove any optimistic entries that have been persisted
   useEffect(() => {
     if (!optimisticMemorials.length) return;
     // remove optimistic memorials whose content exists in real memorials
     setOptimisticMemorials(prev => prev.filter(opt => !memorials.some(m => m.content === opt.content)));
   }, [memorials]);
+
+  // Persist event draft when editing/typing in modal so switching tab won't lose it
+  useEffect(() => {
+    let mounted = true;
+    const saveDraft = async () => {
+      try {
+        if (!showEventModal) return;
+        await AsyncStorage.setItem(STORAGE_KEYS.EVENT_DRAFT, JSON.stringify(eventForm || {}));
+      } catch (e) {
+        // ignore
+      }
+    };
+    saveDraft();
+    return () => { mounted = false; };
+  }, [eventForm, showEventModal]);
+
+  // When event modal opens, restore draft if exists
+  useEffect(() => {
+    if (!showEventModal) return;
+    let mounted = true;
+    const restore = async () => {
+      try {
+        const draftRaw = await AsyncStorage.getItem(STORAGE_KEYS.EVENT_DRAFT);
+        const draft = draftRaw ? JSON.parse(draftRaw) : null;
+        if (mounted && draft) {
+          // Only restore if parent eventForm is empty or belongs to a different id
+          setEventForm((prev: any) => {
+            if (!prev || (!prev.title && !prev.date && !prev.time)) return { ...prev, ...draft };
+            return prev;
+          });
+        }
+      } catch (e) {
+        console.warn('restore draft error', e);
+      }
+    };
+    restore();
+    return () => { mounted = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showEventModal]);
+
+  // helper: save local events to AsyncStorage
+  const persistLocalEvents = async (arr: Event[]) => {
+    try {
+      await AsyncStorage.setItem(STORAGE_KEYS.EVENTS, JSON.stringify(arr || []));
+      setLocalEvents(arr || []);
+    } catch (e) {
+      console.warn('persistLocalEvents error', e);
+    }
+  };
+
+  const addLocalEvent = async (ev: Event) => {
+    const next = [ev, ...localEvents];
+    await persistLocalEvents(next);
+  };
+
+  const removeLocalEvent = async (id: string) => {
+    const next = (localEvents || []).filter(e => e.id !== id);
+    await persistLocalEvents(next);
+  };
+
+  // Combined events shown by this component: parent events plus locally persisted fallback (dedupe)
+  const combinedEvents = useMemo(() => {
+    // dedupe by id if present, else by title+date+memberId
+    const map = new Map<string, Event>();
+    (events || []).forEach((e) => {
+      const key = e.id || `${e.title}-${e.date}-${e.memberId || ''}`;
+      map.set(key, e);
+    });
+    (localEvents || []).forEach((e) => {
+      const key = e.id || `${e.title}-${e.date}-${e.memberId || ''}`;
+      if (!map.has(key)) map.set(key, e);
+    });
+    return Array.from(map.values()).sort((a, b) => (a.date > b.date ? -1 : 1));
+  }, [events, localEvents]);
 
   const validateBeforeAdd = () => {
     if (!memberForm.name || memberForm.name.trim().length < 2) {
@@ -204,6 +329,8 @@ const MemberModals: React.FC<Props> = (props) => {
     if (!showTributeModal) {
       setEditingTributeId(null);
       setTributeForm({ type: 'text', content: '', author: '' });
+      setIsUploadingAudio(false);
+      setIsRecordingLocal(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showTributeModal]);
@@ -215,7 +342,7 @@ const MemberModals: React.FC<Props> = (props) => {
   };
 
   const openEditTribute = (tribute: Tribute) => {
-    setTributeForm({ type: tribute.type || 'text', content: tribute.content || '', author: tribute.author || '' });
+    setTributeForm({ type: tribute.type || 'text', content: tribute.content || '', author: tribute.author || '', memberId: tribute.memberId || selectedMember?.id });
     setEditingTributeId(tribute.id);
     setShowTributeModal(true);
   };
@@ -237,6 +364,12 @@ const MemberModals: React.FC<Props> = (props) => {
       Alert.alert('Lỗi', 'Vui lòng nhập tên người viết.');
       return;
     }
+    // for audio tribute, ensure content is set (uploaded URL)
+    if (tributeForm.type === 'audio' && (!tributeForm.content || tributeForm.content.trim() === '')) {
+      Alert.alert('Lỗi', 'Vui lòng ghi âm hoặc chọn file audio trước khi lưu.');
+      return;
+    }
+
     if (editingTributeId) {
       await handleUpdateTribute(editingTributeId);
     } else {
@@ -330,6 +463,52 @@ const MemberModals: React.FC<Props> = (props) => {
     }
   };
 
+  // QUICK: record/select audio and create tribute immediately (used by detail quick button)
+  const quickRecordOrPickAudioAndCreateTribute = async () => {
+    if (!selectedMember) {
+      Alert.alert('Lỗi', 'Chọn thành viên trước khi tạo lời viếng.');
+      return;
+    }
+    // prefer pickAudioAndUpload if available (opens file picker), otherwise try recording flow
+    try {
+      let fileUrl: string | null = null;
+      if (pickAudioAndUploadForMember) {
+        setIsUploadingAudio(true);
+        fileUrl = await pickAudioAndUploadForMember(selectedMember.id);
+        setIsUploadingAudio(false);
+      } else {
+        // try record flow: start -> user should press stop (we can't stop from here reliably)
+        Alert.alert('Ghi âm', 'Bạn sẽ bắt đầu ghi âm. Nhấn OK để bắt đầu rồi trở lại Member Detail để dừng & upload.', [
+          { text: 'Hủy', style: 'cancel' },
+          {
+            text: 'OK', onPress: async () => {
+              if (!startRecordingForMember) { Alert.alert('Không hỗ trợ', 'Ghi âm không được cấu hình.'); return; }
+              setIsRecordingLocal(true);
+              await startRecordingForMember(selectedMember.id);
+              Alert.alert('Đang ghi âm', 'Đang ghi... khi bạn đã xong, mở lại chi tiết thành viên và dùng nút "Dừng & Upload" trong modal Lời viếng.');
+            }
+          }
+        ]);
+        return;
+      }
+
+      if (!fileUrl) {
+        Alert.alert('Lỗi', 'Không có file audio được chọn/ghi âm.');
+        return;
+      }
+
+      // prepare tributeForm and submit
+      setTributeForm({ type: 'audio', content: fileUrl, author: 'Bạn', memberId: selectedMember.id });
+      await waitTick(150);
+      await handleAddTribute();
+      Alert.alert('Đã tạo', 'Lời viếng bằng audio đã được thêm.');
+    } catch (e) {
+      setIsUploadingAudio(false);
+      console.warn('quickRecordOrPick error', e);
+      Alert.alert('Lỗi', 'Không thể ghi âm hoặc upload audio');
+    }
+  };
+
   // helper: filter memorials cho member and include optimistic ones
   const memberMemorials = selectedMember
     ? [
@@ -342,6 +521,156 @@ const MemberModals: React.FC<Props> = (props) => {
 
   const imageMemorials = memberMemorials.filter(m => m.type === 'image');
   const otherMemorials = memberMemorials.filter(m => m.type !== 'image');
+
+  // Event modal: handle date pick
+  const openDatePickerForEvent = () => {
+    setShowDatePickerForEvent(true);
+  };
+  const onPickDateForEvent = (day: any) => {
+    setEventForm({ ...eventForm, date: day.dateString });
+    setShowDatePickerForEvent(false);
+  };
+
+  // Validate time string HH:MM (24h)
+  const isValidTime = (t?: string) => {
+    if (!t) return false;
+    return /^([01]\d|2[0-3]):([0-5]\d)$/.test(t);
+  };
+
+  const onSaveEventFromModal = async () => {
+    // ensure date and title filled
+    if (!eventForm.date || !eventForm.title) {
+      Alert.alert('Lỗi', 'Vui lòng nhập tiêu đề và chọn ngày.');
+      return;
+    }
+    // if time provided, validate
+    if (eventForm.time && !isValidTime(eventForm.time)) {
+      Alert.alert('Lỗi', 'Giờ không hợp lệ. Vui lòng nhập theo định dạng HH:MM (24h).');
+      return;
+    }
+
+    // Prepare event object
+    const ev: Event = {
+      id: eventForm.id || `evt-${Date.now()}`,
+      title: eventForm.title,
+      description: eventForm.description || '',
+      date: eventForm.date, // YYYY-MM-DD
+      time: eventForm.time || '',
+      memberId: eventForm.memberId || null,
+      createdAt: new Date().toISOString(),
+    } as Event;
+
+    try {
+      // ask parent to persist (if parent implements)
+      await handleAddEvent();
+    } catch (e) {
+      console.warn('parent handleAddEvent failed (or not implemented):', e);
+    }
+
+    // persist locally as fallback / offline
+    try {
+      await addLocalEvent(ev);
+    } catch (e) {
+      console.warn('Failed to persist event locally', e);
+    }
+
+    // clear draft
+    try {
+      await AsyncStorage.removeItem(STORAGE_KEYS.EVENT_DRAFT);
+    } catch (e) {}
+
+    setShowEventModal(false);
+    Alert.alert('Đã lưu', 'Sự kiện đã được lưu.');
+  };
+
+  const confirmDeleteEventLocalAndParent = (id?: string) => {
+    if (!id) return;
+    Alert.alert('Xóa sự kiện', 'Bạn có chắc muốn xóa sự kiện này?', [
+      { text: 'Hủy', style: 'cancel' },
+      {
+        text: 'Xóa',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            // parent
+            handleDeleteEvent(id);
+          } catch (e) {
+            // ignore
+          }
+          // local
+          await removeLocalEvent(id);
+          Alert.alert('Đã xóa', 'Sự kiện đã được xóa.');
+        }
+      }
+    ]);
+  };
+
+  // Tribute modal audio controls
+  const handleStartRecordingInModal = async () => {
+    if (!selectedMember) { Alert.alert('Lỗi', 'Chọn thành viên trước'); return; }
+    if (!startRecordingForMember) { Alert.alert('Không hỗ trợ', 'Ghi âm chưa được cấu hình.'); return; }
+    try {
+      setIsRecordingLocal(true);
+      await startRecordingForMember(selectedMember.id);
+    } catch (e) {
+      console.warn('startRecordingInModal error', e);
+      setIsRecordingLocal(false);
+      Alert.alert('Lỗi', 'Không thể bắt đầu ghi âm.');
+    }
+  };
+
+  const handleStopRecordingAndUploadInModal = async () => {
+    if (!selectedMember) { Alert.alert('Lỗi', 'Chọn thành viên trước'); return; }
+    if (!stopRecordingAndUpload) { Alert.alert('Không hỗ trợ', 'Ghi âm chưa được cấu hình.'); return; }
+    try {
+      setIsUploadingAudio(true);
+      const uploadedUrl = await stopRecordingAndUpload(selectedMember.id);
+      setIsUploadingAudio(false);
+      setIsRecordingLocal(false);
+      if (!uploadedUrl) {
+        Alert.alert('Lỗi', 'Không upload được file ghi âm.');
+        return;
+      }
+      // set tributeForm to audio
+      setTributeForm({ ...tributeForm, type: 'audio', content: uploadedUrl, memberId: selectedMember.id });
+      Alert.alert('Đã upload', 'Ghi âm đã được upload. Bạn có thể thêm tên tác giả rồi lưu lời viếng.');
+    } catch (e) {
+      console.warn('stopRecordingInModal error', e);
+      setIsUploadingAudio(false);
+      setIsRecordingLocal(false);
+      Alert.alert('Lỗi', 'Không thể dừng ghi âm hoặc upload.');
+    }
+  };
+
+  const handlePickAudioInModal = async () => {
+    if (!selectedMember) { Alert.alert('Lỗi', 'Chọn thành viên trước'); return; }
+    if (!pickAudioAndUploadForMember) { Alert.alert('Không hỗ trợ', 'Chọn file audio chưa được cấu hình.'); return; }
+    try {
+      setIsUploadingAudio(true);
+      const uploadedUrl = await pickAudioAndUploadForMember(selectedMember.id);
+      setIsUploadingAudio(false);
+      if (!uploadedUrl) {
+        Alert.alert('Lỗi', 'Không upload được file audio.');
+        return;
+      }
+      setTributeForm({ ...tributeForm, type: 'audio', content: uploadedUrl, memberId: selectedMember.id });
+      Alert.alert('Đã upload', 'Ghi âm đã được upload. Bạn có thể thêm tên tác giả rồi lưu lời viếng.');
+    } catch (e) {
+      console.warn('pickAudioInModal error', e);
+      setIsUploadingAudio(false);
+      Alert.alert('Lỗi', 'Không thể chọn/upload file audio.');
+    }
+  };
+
+  // helper to safe-encode image URIs for RN Image
+  const safeImageUri = (uri?: string | null) => {
+    if (!uri) return uri;
+    try {
+      return encodeURI(uri);
+    } catch (e) {
+      return uri;
+    }
+  };
 
   return (
     <>
@@ -366,7 +695,7 @@ const MemberModals: React.FC<Props> = (props) => {
                 {memberForm.avatar ? (
                   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
                   // @ts-ignore
-                  <Image source={{ uri: memberForm.avatar }} style={{ width: 96, height: 96, borderRadius: 48 }} />
+                  <Image source={{ uri: safeImageUri(memberForm.avatar) }} style={{ width: 96, height: 96, borderRadius: 48 }} />
                 ) : (
                   <View style={{ width: 96, height: 96, borderRadius: 48, backgroundColor: '#eee', justifyContent: 'center', alignItems: 'center' }}>
                     <Text style={{ fontSize: 24, color: '#666' }}>Ảnh</Text>
@@ -615,7 +944,7 @@ const MemberModals: React.FC<Props> = (props) => {
                 {memberForm.avatar ? (
                   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
                   // @ts-ignore
-                  <Image source={{ uri: memberForm.avatar }} style={{ width: 96, height: 96, borderRadius: 48 }} />
+                  <Image source={{ uri: safeImageUri(memberForm.avatar) }} style={{ width: 96, height: 96, borderRadius: 48 }} />
                 ) : (
                   <View style={{ width: 96, height: 96, borderRadius: 48, backgroundColor: '#eee', justifyContent: 'center', alignItems: 'center' }}>
                     <Text style={{ fontSize: 24, color: '#666' }}>Ảnh</Text>
@@ -867,7 +1196,7 @@ const MemberModals: React.FC<Props> = (props) => {
                     {selectedMember.avatar ? (
                       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
                       // @ts-ignore
-                      <Image source={{ uri: selectedMember.avatar }} style={sharedStyles.detailAvatar} />
+                      <Image source={{ uri: safeImageUri(selectedMember.avatar) }} style={sharedStyles.detailAvatar} />
                     ) : (
                       <View style={sharedStyles.detailAvatar}>
                         <Text style={sharedStyles.detailAvatarText}>{selectedMember.name?.charAt(0) || '?'}</Text>
@@ -942,7 +1271,7 @@ const MemberModals: React.FC<Props> = (props) => {
                         renderItem={({ item }) => (
                           <View style={{ flex: 0.5, padding: 5 }}>
                             <Image
-                              source={{ uri: item.content }}
+                              source={{ uri: safeImageUri(item.content) }}
                               style={{
                                 width: '100%',
                                 height: 150,
@@ -989,9 +1318,14 @@ const MemberModals: React.FC<Props> = (props) => {
                   <View style={sharedStyles.detailSection}>
                     <View style={sharedStyles.detailSectionHeader}>
                       <Text style={sharedStyles.detailSectionTitle}>Lời viếng cá nhân</Text>
-                      <TouchableOpacity style={sharedStyles.addSmallButton} onPress={() => requestOpenTribute()}>
-                        <Text style={sharedStyles.addSmallButtonText}>+ Thêm</Text>
-                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <TouchableOpacity style={sharedStyles.addSmallButton} onPress={() => requestOpenTribute()}>
+                          <Text style={sharedStyles.addSmallButtonText}>+ Thêm</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={[sharedStyles.addSmallButton, { backgroundColor: '#10b981' }]} onPress={quickRecordOrPickAudioAndCreateTribute}>
+                          <Text style={sharedStyles.addSmallButtonText}>🎤 Ghi âm & upload</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                     {tributes.filter(t => t.memberId === selectedMember.id).length === 0 ? (
                       <View style={sharedStyles.emptyBox}>
@@ -1038,17 +1372,232 @@ const MemberModals: React.FC<Props> = (props) => {
                     </TouchableOpacity>
 
                     <TouchableOpacity style={[sharedStyles.quickActionButton, { backgroundColor: '#2563eb' }]} onPress={() => {
+                      // open event modal pre-filled for giỗ
                       setShowEventModal(true);
-                      setEventForm({ ...eventForm, title: `Giỗ ${selectedMember.name}` });
+                      setEventForm({ ...eventForm, title: `Giỗ ${selectedMember.name}`, memberId: selectedMember.id, date: eventForm.date || (new Date().toISOString().slice(0,10)), time: eventForm.time || '' });
                     }}>
                       <Text style={sharedStyles.quickActionButtonText}>Đặt lịch giỗ</Text>
                     </TouchableOpacity>
+                  </View>
+
+                  {/* Show combined events for this member (persisted + server) */}
+                  <View style={sharedStyles.detailSection}>
+                    <Text style={sharedStyles.detailSectionTitle}>Lịch sự kiện liên quan</Text>
+                    {loadingLocalEvents ? (
+                      <ActivityIndicator />
+                    ) : (
+                      combinedEvents.filter(ev => ev.memberId === selectedMember.id).length === 0 ? (
+                        <View style={sharedStyles.emptyBox}>
+                          <Text style={sharedStyles.emptyBoxIcon}>📅</Text>
+                          <Text style={sharedStyles.emptyBoxText}>Chưa có sự kiện</Text>
+                        </View>
+                      ) : (
+                        combinedEvents.filter(ev => ev.memberId === selectedMember.id).map(ev => (
+                          <View key={ev.id} style={sharedStyles.itemCard}>
+                            <View style={sharedStyles.itemCardMain}>
+                              <View style={[sharedStyles.itemCardIcon, { backgroundColor: '#eef2ff' }]}>
+                                <Text style={sharedStyles.itemCardIconText}>📅</Text>
+                              </View>
+                              <View style={sharedStyles.itemCardInfo}>
+                                <Text style={sharedStyles.itemCardTitle}>{ev.title}</Text>
+                                <Text style={sharedStyles.itemCardContent}>{ev.description}</Text>
+                                <Text style={sharedStyles.itemCardDate}>{ev.date} {ev.time ? `· ${ev.time}` : ''}</Text>
+                              </View>
+                            </View>
+                            <View style={{ flexDirection: 'row', gap: 8 }}>
+                              <TouchableOpacity style={sharedStyles.smallActionButton} onPress={() => { setShowEventModal(true); setEventForm(ev); }}>
+                                <Text style={sharedStyles.smallActionButtonText}>Sửa</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity style={[sharedStyles.smallActionButton, { backgroundColor: '#fee2e2' }]} onPress={() => confirmDeleteEventLocalAndParent(ev.id)}>
+                                <Text style={[sharedStyles.smallActionButtonText, { color: '#b91c1c' }]}>Xóa</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        ))
+                      )
+                    )}
                   </View>
                 </>
               )}
             </ScrollView>
           </View>
         </View>
+      </Modal>
+
+      {/* Tribute Modal (ADD / EDIT) */}
+      <Modal
+        visible={showTributeModal}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setShowTributeModal(false)}
+      >
+        <View style={sharedStyles.modalOverlay}>
+          <View style={sharedStyles.modalContainer}>
+            <View style={sharedStyles.modalHeader}>
+              <Text style={sharedStyles.modalTitle}>Thêm / Chỉnh sửa lời viếng</Text>
+              <TouchableOpacity onPress={() => setShowTributeModal(false)}>
+                <Text style={sharedStyles.modalClose}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={sharedStyles.modalContent}>
+              <Text style={{ marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Loại</Text>
+              <View style={{ flexDirection: 'row', marginBottom: 12 }}>
+                <TouchableOpacity
+                  style={[sharedStyles.genderOption, tributeForm.type === 'text' && sharedStyles.genderOptionActive, { marginRight: 8 }]}
+                  onPress={() => setTributeForm({ ...tributeForm, type: 'text' })}
+                >
+                  <Text style={[sharedStyles.genderOptionText, tributeForm.type === 'text' && sharedStyles.genderOptionTextActive]}>Văn bản</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[sharedStyles.genderOption, tributeForm.type === 'audio' && sharedStyles.genderOptionActive]}
+                  onPress={() => setTributeForm({ ...tributeForm, type: 'audio' })}
+                >
+                  <Text style={[sharedStyles.genderOptionText, tributeForm.type === 'audio' && sharedStyles.genderOptionTextActive]}>Ghi âm</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={{ marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Người ghi / Tác giả</Text>
+              <TextInput placeholder="Tên của bạn" value={tributeForm.author} onChangeText={(v) => setTributeForm({ ...tributeForm, author: v })} style={sharedStyles.input} />
+
+              {tributeForm.type === 'text' ? (
+                <>
+                  <Text style={{ marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Nội dung</Text>
+                  <TextInput placeholder="Viết lời viếng..." value={tributeForm.content} onChangeText={(v) => setTributeForm({ ...tributeForm, content: v })} style={[sharedStyles.input, sharedStyles.textArea]} multiline numberOfLines={6} />
+                </>
+              ) : (
+                <>
+                  <Text style={{ marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Ghi âm / Upload</Text>
+
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                    <TouchableOpacity style={[sharedStyles.submitButton, { flex: 1, backgroundColor: isRecordingLocal ? '#f97316' : '#2563eb' }]} onPress={isRecordingLocal ? handleStopRecordingAndUploadInModal : handleStartRecordingInModal}>
+                      <Text style={sharedStyles.submitButtonText}>{isRecordingLocal ? 'Dừng & Upload' : 'Bắt đầu ghi'}</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity style={[sharedStyles.submitButton, { flex: 1, backgroundColor: '#10b981' }]} onPress={handlePickAudioInModal}>
+                      <Text style={sharedStyles.submitButtonText}>Chọn file audio</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {isUploadingAudio && (
+                    <View style={{ alignItems: 'center', marginBottom: 12 }}>
+                      <ActivityIndicator size="small" color="#10b981" />
+                      <Text style={{ color: '#6b7280', marginTop: 6 }}>Đang upload...</Text>
+                    </View>
+                  )}
+
+                  {tributeForm.content ? (
+                    <View style={{ padding: 8, backgroundColor: '#f3f4f6', borderRadius: 8, marginBottom: 12 }}>
+                      <Text style={{ color: '#0f172a' }}>File đã sẵn sàng: {tributeForm.content}</Text>
+                      <Text style={{ color: '#6b7280', fontSize: 12 }}>Bạn có thể chỉnh tên tác giả rồi lưu.</Text>
+                    </View>
+                  ) : (
+                    <Text style={{ color: '#6b7280', marginBottom: 12 }}>Chưa có file audio.</Text>
+                  )}
+                </>
+              )}
+
+              <View style={{ flexDirection: 'row', marginTop: 18, justifyContent: 'space-between' }}>
+                <TouchableOpacity style={sharedStyles.submitButton} onPress={onSaveTribute}>
+                  <Text style={sharedStyles.submitButtonText}>Lưu</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity style={[sharedStyles.submitButton, { backgroundColor: '#F3F4F6' }]} onPress={() => { setShowTributeModal(false); }}>
+                  <Text style={[sharedStyles.submitButtonText, { color: '#111827' }]}>Hủy</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Event Modal (ADD / EDIT) */}
+      <Modal
+        visible={showEventModal}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setShowEventModal(false)}
+      >
+        <View style={sharedStyles.modalOverlay}>
+          <View style={sharedStyles.modalContainer}>
+            <View style={sharedStyles.modalHeader}>
+              <Text style={sharedStyles.modalTitle}>{eventForm?.id ? 'Chỉnh sửa sự kiện' : 'Thêm sự kiện'}</Text>
+              <TouchableOpacity onPress={() => setShowEventModal(false)}>
+                <Text style={sharedStyles.modalClose}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={sharedStyles.modalContent}>
+              <Text style={{ marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Tiêu đề</Text>
+              <TextInput placeholder="Tiêu đề sự kiện" value={eventForm?.title} onChangeText={(v) => setEventForm({ ...eventForm, title: v })} style={sharedStyles.input} />
+
+              <Text style={{ marginTop: 12, marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Mô tả</Text>
+              <TextInput placeholder="Mô tả (tùy chọn)" value={eventForm?.description} onChangeText={(v) => setEventForm({ ...eventForm, description: v })} style={[sharedStyles.input, sharedStyles.textArea]} multiline numberOfLines={3} />
+
+              <Text style={{ marginTop: 12, marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Ngày</Text>
+              <TouchableOpacity onPress={openDatePickerForEvent} style={[sharedStyles.input, { justifyContent: 'center' }]}>
+                <Text style={{ color: eventForm?.date ? '#111827' : '#6b7280' }}>{eventForm?.date || 'Chọn ngày (YYYY-MM-DD)'}</Text>
+              </TouchableOpacity>
+
+              <Text style={{ marginTop: 12, marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Giờ (24h)</Text>
+              <TextInput
+                placeholder="HH:MM (ví dụ 09:30)"
+                value={eventForm?.time}
+                onChangeText={(v) => setEventForm({ ...eventForm, time: v })}
+                style={sharedStyles.input}
+                keyboardType="numeric"
+                maxLength={5}
+              />
+
+              <View style={{ flexDirection: 'row', marginTop: 18, justifyContent: 'space-between' }}>
+                <TouchableOpacity style={sharedStyles.submitButton} onPress={onSaveEventFromModal}>
+                  <Text style={sharedStyles.submitButtonText}>Lưu</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity style={[sharedStyles.submitButton, { backgroundColor: '#F3F4F6' }]} onPress={() => { setShowEventModal(false); }}>
+                  <Text style={[sharedStyles.submitButtonText, { color: '#111827' }]}>Hủy</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Event Date picker modal used by Event Modal */}
+      <Modal visible={showDatePickerForEvent} animationType="slide" onRequestClose={() => setShowDatePickerForEvent(false)} presentationStyle="pageSheet">
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
+          <View style={sharedStyles.modalHeader}>
+            <TouchableOpacity onPress={() => setShowDatePickerForEvent(false)} style={{ width: 40, justifyContent: 'center', alignItems: 'center' }}>
+              <Text style={{ fontSize: 22 }}>‹</Text>
+            </TouchableOpacity>
+            <Text style={sharedStyles.modalTitle}>Chọn ngày</Text>
+            <View style={{ width: 44 }} />
+          </View>
+
+          <View style={{ padding: 12 }}>
+            <Calendar
+              onDayPress={(d) => onPickDateForEvent(d)}
+              markedDates={eventForm?.date ? { [eventForm.date]: { selected: true, selectedColor: '#0EA5A4' } } : {}}
+              theme={{ calendarBackground: '#fff' }}
+              current={eventForm?.date || undefined}
+            />
+
+            <View style={{ flexDirection: 'row', marginTop: 12 }}>
+              <TouchableOpacity style={[sharedStyles.submitButton, { flex: 1 }]} onPress={() => {
+                if (!eventForm?.date) {
+                  const today = new Date();
+                  setEventForm({ ...eventForm, date: `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}` });
+                }
+                setShowDatePickerForEvent(false);
+              }}>
+                <Text style={sharedStyles.submitButtonText}>Chọn</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[sharedStyles.submitButton, { backgroundColor: '#F3F4F6', marginLeft: 8 }]} onPress={() => setShowDatePickerForEvent(false)}>
+                <Text style={[sharedStyles.submitButtonText, { color: '#111827' }]}>Hủy</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </SafeAreaView>
       </Modal>
     </>
   );
