@@ -93,6 +93,8 @@ const GiaPhaScreen: React.FC = () => {
 
   const [showPremiumCard, setShowPremiumCard] = useState(true);
   const [isPremiumUser, setIsPremiumUser] = useState(false);
+  const [userBalance, setUserBalance] = useState<number>(0);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
 
   // recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -130,9 +132,43 @@ const GiaPhaScreen: React.FC = () => {
     deleteEvent: async (id: string) => {},
   };
 
+  // Helper to load user balance from API
+  const loadUserBalance = async () => {
+    try {
+      const token = await getAuthToken();
+      if (!token) {
+        setIsLoggedIn(false);
+        setUserBalance(0);
+        return;
+      }
+      
+      setIsLoggedIn(true);
+      const res = await fetch(`${BACKEND_BASE}/api/auth/me`, {
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
+      
+      if (res.ok) {
+        const data = await res.json();
+        const userData = data?.data || data;
+        const balanceVND = userData?.balance || 0;
+        const balanceCoins = Math.floor(balanceVND / 1000); // 1000 VND = 1 coin
+        setUserBalance(balanceCoins);
+      } else {
+        setIsLoggedIn(false);
+        setUserBalance(0);
+      }
+    } catch (e) {
+      console.warn('loadUserBalance error', e);
+      setIsLoggedIn(false);
+      setUserBalance(0);
+    }
+  };
+
   // load premium + family + events
   useEffect(() => {
     (async () => {
+      await loadUserBalance();
+      
       try {
         const v = await AsyncStorage.getItem(PREMIUM_STORAGE_KEY);
         if (v === '1') {
@@ -248,7 +284,59 @@ const GiaPhaScreen: React.FC = () => {
     })();
   }, [events]);
 
-  const setPremium = async (value: boolean) => {
+  const setPremium = async (value: boolean, skipCoinCheck = false) => {
+    if (value && !skipCoinCheck) {
+      // Check login first
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert(
+          'Cần đăng nhập',
+          'Bạn cần đăng nhập để nâng cấp Premium.',
+          [{ text: 'OK' }]
+        );
+        return false;
+      }
+
+      // Reload balance to ensure fresh data
+      await loadUserBalance();
+      
+      // Check if user has enough coins (50 coins for premium)
+      const PREMIUM_COST = 50;
+      if (userBalance < PREMIUM_COST) {
+        Alert.alert(
+          'Không đủ coins',
+          `Bạn cần ${PREMIUM_COST} coins để nâng cấp Premium.\nSố dư hiện tại: ${userBalance} coins\n\nVui lòng nạp thêm coins.`,
+          [{ text: 'OK' }]
+        );
+        return false;
+      }
+
+      // Deduct coins via API
+      try {
+        const res = await fetch(`${BACKEND_BASE}/api/user/deduct-coins`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ amount: PREMIUM_COST, reason: 'Premium Upgrade' }),
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => null);
+          Alert.alert('Lỗi', errData?.message || 'Không thể trừ coins. Vui lòng thử lại.');
+          return false;
+        }
+
+        // Update local balance
+        setUserBalance(prev => prev - PREMIUM_COST);
+      } catch (e) {
+        console.warn('deduct coins error', e);
+        Alert.alert('Lỗi', 'Không thể kết nối server. Vui lòng thử lại.');
+        return false;
+      }
+    }
+
     setIsPremiumUser(value);
     try {
       if (value) {
@@ -259,26 +347,33 @@ const GiaPhaScreen: React.FC = () => {
         setShowPremiumCard(true);
       }
     } catch (e) { console.warn('setPremium error', e); }
+    return true;
   };
 
   const ensurePremiumThen = (action: () => void) => {
     if (isPremiumUser) { action(); return; }
     Alert.alert(
-      'Premium required',
-      'Tính năng này yêu cầu nâng cấp Premium. Bạn muốn nâng cấp để tiếp tục?',
+      'Yêu cầu Premium',
+      `Tính năng này yêu cầu nâng cấp Premium.\n\nChi phí: 50 coins\nSố dư: ${userBalance} coins\n\nBạn muốn nâng cấp để tiếp tục?`,
       [
-        { text: 'Không', style: 'cancel' },
+        { text: 'Hủy', style: 'cancel' },
         {
-          text: 'Nâng cấp và tiếp tục', onPress: async () => {
-            await setPremium(true);
-            setTimeout(() => { action(); }, 150);
-            Alert.alert('Đã nâng cấp', 'Bạn đã được cấp quyền sử dụng tính năng Premium (demo).');
+          text: 'Nâng cấp và tiếp tục',
+          onPress: async () => {
+            const success = await setPremium(true);
+            if (success) {
+              setTimeout(() => { action(); }, 150);
+              Alert.alert('✅ Thành công', 'Đã nâng cấp Premium!\n-50 coins');
+            }
           }
         },
         {
-          text: 'Chỉ nâng cấp', onPress: async () => {
-            await setPremium(true);
-            Alert.alert('Đã nâng cấp', 'Bạn đã được cấp quyền sử dụng tính năng Premium (demo).');
+          text: 'Chỉ nâng cấp',
+          onPress: async () => {
+            const success = await setPremium(true);
+            if (success) {
+              Alert.alert('✅ Thành công', 'Đã nâng cấp Premium!\n-50 coins');
+            }
           }
         }
       ]
@@ -1106,15 +1201,27 @@ const GiaPhaScreen: React.FC = () => {
                   <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: GOLD, justifyContent: 'center', alignItems: 'center' }}>
                     <Text style={{ color: '#fff', fontWeight: '700' }}>P</Text>
                   </View>
-                  <View style={{ marginLeft: 8 }}>
-                    <Text style={styles.floatingPremiumText}>Premium</Text>
-                    <Text style={{ color: MUTED_TEXT, fontSize: 12 }}>Tính năng nâng cao</Text>
+                  <View style={{ marginLeft: 8, flex: 1 }}>
+                    <Text style={styles.floatingPremiumText}>Premium - 50 coins</Text>
+                    <Text style={{ color: MUTED_TEXT, fontSize: 12 }}>Số dư: {userBalance} coins</Text>
                   </View>
-                  <TouchableOpacity style={[styles.floatingPremiumUpgrade, { backgroundColor: RED }]} onPress={() => {
-                    Alert.alert('Nâng cấp Premium', 'Bạn có muốn nâng cấp Premium không?', [
-                      { text: 'Hủy', style: 'cancel' },
-                      { text: 'Nâng cấp', onPress: async () => { await setPremium(true); Alert.alert('Đã nâng cấp', 'Bạn đã nâng cấp Premium (demo).'); } }
-                    ]);
+                  <TouchableOpacity style={[styles.floatingPremiumUpgrade, { backgroundColor: RED }]} onPress={async () => {
+                    Alert.alert(
+                      'Nâng cấp Premium',
+                      `Chi phí: 50 coins\nSố dư hiện tại: ${userBalance} coins\n\nBạn có muốn nâng cấp Premium không?`,
+                      [
+                        { text: 'Hủy', style: 'cancel' },
+                        {
+                          text: 'Nâng cấp',
+                          onPress: async () => {
+                            const success = await setPremium(true);
+                            if (success) {
+                              Alert.alert('✅ Thành công', 'Bạn đã nâng cấp Premium!\n-50 coins');
+                            }
+                          }
+                        }
+                      ]
+                    );
                   }}>
                     <Text style={[styles.floatingPremiumUpgradeText, { color: '#fff' }]}>Nâng cấp</Text>
                   </TouchableOpacity>

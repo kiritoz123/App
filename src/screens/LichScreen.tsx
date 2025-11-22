@@ -19,6 +19,7 @@ import notifee, { AndroidImportance, TimestampTrigger, TriggerType } from '@noti
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { globalStyles } from '../styles/globalStyles';
 import Header from '../components/Header';
+import API from '../api';
 
 interface EventItem {
   id: string;
@@ -27,9 +28,12 @@ interface EventItem {
   time?: string; // HH:mm (optional)
   type?: 'holiday' | 'memorial' | 'ceremony' | 'other';
   notifyId?: string | null;
+  description?: string; // Chi tiết sự kiện
+  source?: 'user' | 'festival' | 'giapha'; // Nguồn sự kiện
 }
 
 const EVENTS_KEY = '@app_events_v1';
+const GIAPHA_EVENTS_KEY = 'giapha_events_v1';
 const TIMEZONE = 7; // Vietnam
 
 /* ---------- Lunar helpers (kept as functions) ---------- */
@@ -165,12 +169,75 @@ async function persistEvents(events: EventItem[]) {
 
 async function loadPersistedEvents(): Promise<EventItem[]> {
   try {
-    const raw = await AsyncStorage.getItem(EVENTS_KEY);
-    if (!raw) return [];
-    return JSON.parse(raw);
+    const [userEventsRaw, giaphaEventsRaw, festivalsData] = await Promise.all([
+      AsyncStorage.getItem(EVENTS_KEY),
+      AsyncStorage.getItem(GIAPHA_EVENTS_KEY),
+      API.getFestivals().catch(() => []),
+    ]);
+
+    const allEvents: EventItem[] = [];
+
+    // 1. Load user-created events
+    if (userEventsRaw) {
+      const userEvents = JSON.parse(userEventsRaw);
+      allEvents.push(...userEvents.map((e: any) => ({ ...e, source: 'user' })));
+    }
+
+    // 2. Load events from Gia Pha
+    if (giaphaEventsRaw) {
+      const giaphaEvents = JSON.parse(giaphaEventsRaw);
+      if (Array.isArray(giaphaEvents)) {
+        giaphaEvents.forEach((e: any) => {
+          allEvents.push({
+            id: `giapha-${e.id}`,
+            date: e.date,
+            name: e.title || 'Sự kiện Gia Phả',
+            time: e.time,
+            type: e.type === 'anniversary' ? 'memorial' : e.type === 'memorial' ? 'memorial' : 'other',
+            description: e.description,
+            source: 'giapha',
+          });
+        });
+      }
+    }
+
+    // 3. Load festivals from API
+    if (Array.isArray(festivalsData) && festivalsData.length > 0) {
+      festivalsData.forEach((festival: any) => {
+        const dateStr = formatDateToISO(festival.date || festival.formattedDate);
+        if (dateStr) {
+          allEvents.push({
+            id: `festival-${festival.id}`,
+            date: dateStr,
+            name: festival.title || festival.name || 'Ngày lễ',
+            time: '00:00',
+            type: 'holiday',
+            description: `${festival.lunarDate || festival.lunar || ''}\n${festival.description || ''}`.trim(),
+            source: 'festival',
+          });
+        }
+      });
+    }
+
+    return allEvents;
   } catch (e) {
     console.warn('load events error', e);
     return [];
+  }
+}
+
+// Helper to convert various date formats to YYYY-MM-DD
+function formatDateToISO(dateInput: any): string | null {
+  if (!dateInput) return null;
+  try {
+    const d = new Date(dateInput);
+    if (isNaN(d.getTime())) return null;
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  } catch {
+    return null;
   }
 }
 
@@ -300,6 +367,20 @@ const LichScreen: React.FC = () => {
   const [searchLunarMonth, setSearchLunarMonth] = useState<string>('');
   const [searchLunarYear, setSearchLunarYear] = useState<string>('');
   const [searchResult, setSearchResult] = useState<{ solar?: string; lunar?: string; events: EventItem[] } | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // Function to reload all events
+  const reloadEvents = async () => {
+    setIsRefreshing(true);
+    try {
+      const ev = await loadPersistedEvents();
+      setEventsState(ev || []);
+    } catch (e) {
+      console.warn('Reload events error:', e);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -313,12 +394,20 @@ const LichScreen: React.FC = () => {
         console.warn('notifee permission error', err);
       }
 
-      const ev = await loadPersistedEvents();
-      if (mounted) setEventsState(ev || []);
+      await reloadEvents();
     })();
     return () => {
       mounted = false;
     };
+  }, []);
+
+  // Reload events when screen is focused (to sync with Gia Pha changes)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      reloadEvents();
+    }, 30000); // Reload every 30 seconds
+
+    return () => clearInterval(interval);
   }, []);
 
   // lunar map for current month
@@ -398,6 +487,7 @@ const LichScreen: React.FC = () => {
       time: newEventTime ? newEventTime.trim() : undefined,
       type: newEventType || 'other',
       notifyId: null,
+      source: 'user',
     };
 
     // try to schedule if notifee available
@@ -410,7 +500,10 @@ const LichScreen: React.FC = () => {
 
     const next = [ev, ...events];
     setEventsState(next);
-    await persistEvents(next);
+    
+    // Only persist user events
+    const userEvents = next.filter(e => e.source === 'user' || !e.source);
+    await persistEvents(userEvents);
 
     setNewEventName('');
     setNewEventTime('09:00');
@@ -422,6 +515,15 @@ const LichScreen: React.FC = () => {
   };
 
   const removeEvent = async (ev: EventItem) => {
+    // Only allow deleting user-created events
+    if (ev.source && ev.source !== 'user') {
+      Alert.alert(
+        'Không thể xóa',
+        'Sự kiện này đến từ ' + (ev.source === 'festival' ? 'danh sách ngày lễ' : 'gia phả') + ' và không thể xóa.'
+      );
+      return;
+    }
+
     Alert.alert('Xác nhận', `Bạn muốn xóa "${ev.name}"?`, [
       { text: 'Hủy', style: 'cancel' },
       {
@@ -431,7 +533,10 @@ const LichScreen: React.FC = () => {
           await cancelScheduledNotificationById(ev.notifyId ?? undefined);
           const next = events.filter((e) => e.id !== ev.id);
           setEventsState(next);
-          await persistEvents(next);
+          
+          // Only persist user events
+          const userEvents = next.filter(e => e.source === 'user' || !e.source);
+          await persistEvents(userEvents);
         },
       },
     ]);
@@ -442,10 +547,24 @@ const LichScreen: React.FC = () => {
     const dateString = date.dateString;
     const lunar = lunarMap[dateString] ?? '';
     const isSelected = selectedDate === dateString;
+    const hasEvents = events.some(e => e.date === dateString);
+    
     return (
       <TouchableOpacity onPress={() => openDay(dateString)} activeOpacity={0.8} style={{ width: 40, alignItems: 'center', paddingVertical: 6 }}>
-        <View style={[styles.dayCircle, isSelected ? styles.dayCircleSelected : undefined]}>
-          <Text style={[styles.dayNumber, { color: isSelected ? '#fff' : state === 'disabled' ? '#c7cbd1' : '#0f172a' }]}>{date.day}</Text>
+        <View style={[
+          styles.dayCircle, 
+          isSelected ? styles.dayCircleSelected : undefined,
+          hasEvents && !isSelected ? { backgroundColor: '#FEF3C7', borderWidth: 2, borderColor: '#F59E0B' } : undefined
+        ]}>
+          <Text style={[
+            styles.dayNumber, 
+            { 
+              color: isSelected ? '#fff' : hasEvents ? '#D97706' : state === 'disabled' ? '#c7cbd1' : '#0f172a',
+              fontWeight: hasEvents ? '800' : '400'
+            }
+          ]}>
+            {date.day}
+          </Text>
         </View>
         <Text numberOfLines={1} style={[styles.lunarText, { color: state === 'disabled' ? '#e0e6ea' : '#6b7280' }]}>{lunar}</Text>
       </TouchableOpacity>
@@ -788,20 +907,49 @@ const LichScreen: React.FC = () => {
                     </TouchableOpacity>
                   </View>
                 ) : (
-                  events.map((ev) => (
-                    <View key={ev.id} style={styles.eventCard}>
-                      <View style={[styles.typePill, { backgroundColor: ev.type === 'holiday' ? '#2563EB' : ev.type === 'memorial' ? '#DC2626' : '#7C3AED' }]}>
-                        <Text style={styles.typePillText}>{(ev.type || 'other').charAt(0).toUpperCase()}</Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.eventName}>{ev.name}</Text>
-                        <Text style={styles.eventMeta}>{ev.date} — {ev.time ? `Giờ: ${ev.time}` : 'Cả ngày'}</Text>
-                      </View>
-                      <TouchableOpacity style={styles.removeBtn} onPress={() => removeEvent(ev)}>
-                        <Text style={styles.removeBtnText}>Xóa</Text>
-                      </TouchableOpacity>
-                    </View>
-                  ))
+                  events
+                    .sort((a, b) => {
+                      const dateA = new Date(a.date + 'T' + (a.time || '00:00')).getTime();
+                      const dateB = new Date(b.date + 'T' + (b.time || '00:00')).getTime();
+                      return dateA - dateB;
+                    })
+                    .map((ev) => {
+                      const isEditable = ev.source === 'user' || !ev.source;
+                      const sourceLabel = 
+                        ev.source === 'festival' ? '🎊 Ngày lễ' : 
+                        ev.source === 'giapha' ? '👪 Gia phả' : 
+                        '📅 Cá nhân';
+                      const countdown = getCountdownTo(ev.date, ev.time);
+                      
+                      return (
+                        <View key={ev.id} style={styles.eventCard}>
+                          <View style={[styles.typePill, { backgroundColor: ev.type === 'holiday' ? '#2563EB' : ev.type === 'memorial' ? '#DC2626' : '#7C3AED' }]}>
+                            <Text style={styles.typePillText}>{(ev.type || 'other').charAt(0).toUpperCase()}</Text>
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.eventName}>{ev.name}</Text>
+                            <Text style={styles.eventMeta}>
+                              📅 {ev.date} {ev.time ? `⏰ ${ev.time}` : ''} • {sourceLabel}
+                            </Text>
+                            {countdown && (
+                              <Text style={{ fontSize: 12, color: '#059669', fontWeight: '600', marginTop: 2 }}>
+                                {countdown}
+                              </Text>
+                            )}
+                            {ev.description && (
+                              <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 4 }} numberOfLines={2}>
+                                {ev.description}
+                              </Text>
+                            )}
+                          </View>
+                          {isEditable && (
+                            <TouchableOpacity style={styles.removeBtn} onPress={() => removeEvent(ev)}>
+                              <Text style={styles.removeBtnText}>Xóa</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      );
+                    })
                 )}
               </View>
 
@@ -893,18 +1041,33 @@ const LichScreen: React.FC = () => {
                   <Text style={{ color: '#6b7280' }}>Không có sự kiện cho ngày này.</Text>
                 </View>
               ) : (
-                eventsForDate(editingDate).map((ev) => (
-                  <View key={ev.id} style={styles.eventCardModal}>
-                    <View style={[styles.modalDot, { backgroundColor: ev.type === 'holiday' ? '#2563EB' : ev.type === 'memorial' ? '#DC2626' : '#7C3AED' }]} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.eventName}>{ev.name}</Text>
-                      <Text style={styles.eventMeta}>{ev.time ? `Giờ: ${ev.time}` : 'Cả ngày'}</Text>
+                eventsForDate(editingDate).map((ev) => {
+                  const isEditable = ev.source === 'user' || !ev.source;
+                  const sourceLabel = 
+                    ev.source === 'festival' ? '🎊 Ngày lễ' : 
+                    ev.source === 'giapha' ? '👪 Gia phả' : 
+                    '📅 Sự kiện';
+                  
+                  return (
+                    <View key={ev.id} style={styles.eventCardModal}>
+                      <View style={[styles.modalDot, { backgroundColor: ev.type === 'holiday' ? '#2563EB' : ev.type === 'memorial' ? '#DC2626' : '#7C3AED' }]} />
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+                          <Text style={styles.eventName}>{ev.name}</Text>
+                        </View>
+                        <Text style={styles.eventMeta}>{ev.time ? `⏰ ${ev.time}` : '📆 Cả ngày'} • {sourceLabel}</Text>
+                        {ev.description ? (
+                          <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>{ev.description}</Text>
+                        ) : null}
+                      </View>
+                      {isEditable && (
+                        <TouchableOpacity style={styles.smallBtnSecondary} onPress={() => removeEvent(ev)}>
+                          <Text style={styles.smallBtnTextSecondary}>Xóa</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
-                    <TouchableOpacity style={styles.smallBtnSecondary} onPress={() => removeEvent(ev)}>
-                      <Text style={styles.smallBtnTextSecondary}>Xóa</Text>
-                    </TouchableOpacity>
-                  </View>
-                ))
+                  );
+                })
               )}
 
               <TouchableOpacity style={[styles.addEventBtnModal]} onPress={() => { setShowDayModal(false); openAddForDate(editingDate); }}>

@@ -33,6 +33,19 @@ type Tx = {
   note?: string;
 };
 
+type ApiTransaction = {
+  id: number;
+  amount: number;
+  currency: string;
+  method: string;
+  status: string;
+  orderCode: string;
+  description: string;
+  type: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 const TX_KEY = '@wallet_txs';
 const USER_KEY = 'user';
 const RATE_DEFAULT = 1000;
@@ -57,6 +70,7 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
   const [amountVND, setAmountVND] = useState<string>('50000');
   const [loading, setLoading] = useState<boolean>(true);
   const [txs, setTxs] = useState<Tx[]>([]);
+  const [apiTransactions, setApiTransactions] = useState<ApiTransaction[]>([]);
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
   const [qrModalVisible, setQrModalVisible] = useState(false);
   const [qrPayload, setQrPayload] = useState<string | null>(null);
@@ -131,6 +145,9 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
             balanceRef.current = balanceCoins;
             
             console.log('Balance updated from API:', { balanceVND, balanceCoins });
+            
+            // Load API transactions
+            await loadApiTransactions();
           } else {
             // Fallback to local storage
             await loadWalletFromStorage();
@@ -144,13 +161,54 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
         await loadWalletFromStorage();
       }
 
-      // Load transaction history
+      // Load transaction history (local)
       const t = await AsyncStorage.getItem(TX_KEY);
       const parsedTxs = t ? JSON.parse(t) : [];
       setTxs(parsedTxs);
       txsRef.current = parsedTxs || [];
     } catch (e) {
       console.warn('loadWallet error', e);
+    }
+  };
+
+  const loadApiTransactions = async () => {
+    try {
+      const headers = await getAuthHeaders();
+      if (!headers.Authorization) {
+        console.log('No token, skipping API transactions load');
+        return;
+      }
+
+      console.log('🔍 Loading API transactions...');
+      console.log('Request URL:', `${BACKEND_BASE}/api/user/transactions?limit=10&offset=0`);
+      console.log('Request Headers:', headers);
+
+      const response = await axios.get(`${BACKEND_BASE}/api/user/transactions`, {
+        params: { limit: 10, offset: 0 },
+        headers,
+        timeout: 8000,
+      });
+      
+      console.log('✅ API Transactions Response:', JSON.stringify(response.data, null, 2));
+      
+      if (response.data?.success && Array.isArray(response.data?.data?.transactions)) {
+        console.log('✅ Setting apiTransactions:', response.data.data.transactions.length, 'transactions');
+        setApiTransactions(response.data.data.transactions);
+      } else if (response.data?.success && Array.isArray(response.data?.data)) {
+        console.log('✅ Setting apiTransactions (data array):', response.data.data.length, 'transactions');
+        setApiTransactions(response.data.data);
+      } else if (Array.isArray(response.data)) {
+        console.log('✅ Setting apiTransactions (direct array):', response.data.length, 'transactions');
+        setApiTransactions(response.data);
+      } else {
+        console.log('⚠️ Unexpected response format:', response.data);
+      }
+    } catch (e) {
+      console.error('❌ Failed to load API transactions:', e);
+      if (axios.isAxiosError(e)) {
+        console.error('Response status:', e.response?.status);
+        console.error('Response data:', e.response?.data);
+      }
     }
   };
 
@@ -485,11 +543,14 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
       // Generate unique order code
       const orderCode = generateOrderCode();
 
+      // Calculate coins for description
+      const coins = vndToCoins(vnd);
+
       // Call new API endpoint: POST /api/payment/create
       const payload = {
         orderCode: orderCode,
         amount: vnd,
-        description: 'Nạp tiền',
+        description: `${buyerName} nạp ${coins} coin`,
         buyerName: buyerName,
       };
 
@@ -588,7 +649,7 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
-        <Text style={styles.title}>Nạp tiền</Text>
+
 
         <View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>Số dư trong app</Text>
@@ -629,25 +690,46 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Lịch sử giao dịch (local)</Text>
-          {txs.length === 0 ? (
+          <Text style={styles.cardTitle}>Lịch sử giao dịch</Text>
+          {apiTransactions.length === 0 ? (
             <Text style={styles.helperText}>Chưa có giao dịch</Text>
           ) : (
-            txs.map((t) => (
-              <View key={t.id} style={styles.txRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.txTitle}>{t.coins} coin(s) • {t.amountVND.toLocaleString()} VND</Text>
-                  <Text style={styles.txMeta}>{new Date(t.createdAt).toLocaleString()} • {t.status}</Text>
+            apiTransactions.map((t) => {
+              const isDeposit = t.type === 'deposit' || t.method === 'bank_transfer';
+              const displayAmount = Math.abs(t.amount);
+              const displayCoins = vndToCoins(displayAmount);
+              
+              return (
+                <View key={t.id} style={styles.txRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.txTitle}>
+                      {isDeposit ? '+ ' : '- '}{displayCoins} coin(s) • {displayAmount.toLocaleString()} VND
+                    </Text>
+                    <Text style={styles.txMeta}>
+                      {new Date(t.createdAt).toLocaleString()} • {t.status}
+                      {t.description ? ` • ${t.description}` : ''}
+                    </Text>
+                  </View>
+                  <View style={{ justifyContent: 'center', alignItems: 'flex-end' }}>
+                    <View style={[
+                      styles.txStatusBadge,
+                      t.status === 'PAID' && { backgroundColor: '#dcfce7' },
+                      t.status === 'PENDING' && { backgroundColor: '#fef3c7' },
+                      t.status === 'CANCELLED' && { backgroundColor: '#fee2e2' },
+                    ]}>
+                      <Text style={[
+                        styles.txStatusText,
+                        t.status === 'PAID' && { color: '#16a34a' },
+                        t.status === 'PENDING' && { color: '#ca8a04' },
+                        t.status === 'CANCELLED' && { color: '#dc2626' },
+                      ]}>
+                        {t.status === 'PAID' ? '✓' : t.status === 'PENDING' ? '⏳' : '✗'}
+                      </Text>
+                    </View>
+                  </View>
                 </View>
-                <View style={{ justifyContent: 'center', alignItems: 'flex-end' }}>
-                  {t.status === 'pending' && (
-                    <TouchableOpacity style={styles.txAction} onPress={() => { setPendingOrderId(t.id); startPolling(t.id); }}>
-                      <Text style={styles.txActionText}>Theo dõi</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
 
@@ -734,6 +816,8 @@ const styles = StyleSheet.create({
   txMeta: { fontSize: 12, color: '#6b7280', marginTop: 4 },
   txAction: { backgroundColor: '#f3f4f6', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8 },
   txActionText: { color: '#7F1313', fontWeight: '700' },
+  txStatusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  txStatusText: { fontSize: 12, fontWeight: '700' },
 
   qrModalSafe: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' },
   qrModalContainer: { width: '92%', backgroundColor: '#fff', borderRadius: 12, padding: 16, alignItems: 'center' },
