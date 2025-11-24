@@ -134,7 +134,7 @@ const BannerSlider = ({ banners }) => {
               source={{ uri: b.image }}
               style={localStyles.slideImage}
               imageStyle={localStyles.slideImageStyle}
-              resizeMode="cover"
+              resizeMode="contain"
             >
               <View style={localStyles.slideOverlay} />
               <View style={localStyles.slideTextWrap}>

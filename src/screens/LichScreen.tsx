@@ -13,6 +13,7 @@ import {
   StyleSheet,
   InteractionManager,
   Keyboard,
+  DeviceEventEmitter,
 } from 'react-native';
 import { Calendar } from 'react-native-calendars';
 import notifee, { AndroidImportance, TimestampTrigger, TriggerType } from '@notifee/react-native';
@@ -34,6 +35,7 @@ interface EventItem {
 
 const EVENTS_KEY = '@app_events_v1';
 const GIAPHA_EVENTS_KEY = 'giapha_events_v1';
+const FESTIVALS_COUNT_KEY = '@festivals_count_v1';
 const TIMEZONE = 7; // Vietnam
 
 /* ---------- Lunar helpers (kept as functions) ---------- */
@@ -203,6 +205,13 @@ async function loadPersistedEvents(): Promise<EventItem[]> {
 
     // 3. Load festivals from API
     if (Array.isArray(festivalsData) && festivalsData.length > 0) {
+      // Cache festivals count for CaNhanScreen stats
+      try {
+        await AsyncStorage.setItem(FESTIVALS_COUNT_KEY, JSON.stringify(festivalsData.length));
+      } catch (e) {
+        console.warn('cache festivals count error', e);
+      }
+      
       festivalsData.forEach((festival: any) => {
         const dateStr = formatDateToISO(festival.date || festival.formattedDate);
         if (dateStr) {
@@ -217,6 +226,13 @@ async function loadPersistedEvents(): Promise<EventItem[]> {
           });
         }
       });
+    } else {
+      // No festivals, cache 0
+      try {
+        await AsyncStorage.setItem(FESTIVALS_COUNT_KEY, '0');
+      } catch (e) {
+        console.warn('cache festivals count error', e);
+      }
     }
 
     return allEvents;
@@ -504,6 +520,7 @@ const LichScreen: React.FC = () => {
     // Only persist user events
     const userEvents = next.filter(e => e.source === 'user' || !e.source);
     await persistEvents(userEvents);
+    DeviceEventEmitter.emit('giaPhaUpdated');
 
     setNewEventName('');
     setNewEventTime('09:00');
@@ -537,6 +554,7 @@ const LichScreen: React.FC = () => {
           // Only persist user events
           const userEvents = next.filter(e => e.source === 'user' || !e.source);
           await persistEvents(userEvents);
+          DeviceEventEmitter.emit('giaPhaUpdated');
         },
       },
     ]);

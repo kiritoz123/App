@@ -617,7 +617,7 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
       console.error('create-payment error:', (err as any).response?.data || (err as Error).message || err);
       const serverData = (err as any).response?.data;
       const message = serverData?.desc || serverData?.error || serverData?.message || (err as any).message || 'Lỗi tạo đơn thanh toán';
-      Alert.alert('Lỗi tạo đơn thanh toán', String(message));
+      Alert.alert('Lỗi tạo đơn thanh toán', 'Hãy đăng nhập để tiếp tục.\n\n');
     } finally {
       setLoading(false);
     }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, TouchableOpacity } from 'react-native';
+import { View, Text, TouchableOpacity, DeviceEventEmitter } from 'react-native';
 import { globalStyles } from '../styles/globalStyles';
 
 // Interface cho props
@@ -17,6 +17,12 @@ interface TabBarProps {
 }
 
 const TabBar: React.FC<TabBarProps> = ({ activeTab, tabs, onTabPress }) => {
+  const handleTabPress = (tabId: string) => {
+    onTabPress(tabId);
+    // Emit event when tab is changed
+    DeviceEventEmitter.emit('tabChanged', tabId);
+  };
+
   return (
     <View style={globalStyles.tabBar}>
       {tabs.map((tab: Tab, index: number) => {
@@ -27,7 +33,7 @@ const TabBar: React.FC<TabBarProps> = ({ activeTab, tabs, onTabPress }) => {
           return (
             <TouchableOpacity
               key={tab.id}
-              onPress={() => onTabPress(tab.id)}
+              onPress={() => handleTabPress(tab.id)}
               style={globalStyles.centerTab}
             >
               <View style={[
@@ -49,7 +55,7 @@ const TabBar: React.FC<TabBarProps> = ({ activeTab, tabs, onTabPress }) => {
         return (
           <TouchableOpacity
             key={tab.id}
-            onPress={() => onTabPress(tab.id)}
+            onPress={() => handleTabPress(tab.id)}
             style={globalStyles.tab}
           >
             <Text style={[

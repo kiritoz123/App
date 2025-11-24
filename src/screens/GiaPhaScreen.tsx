@@ -11,6 +11,10 @@ import {
   LayoutChangeEvent,
   Platform,
   Image,
+  PanResponder,
+  GestureResponderEvent,
+  PanResponderGestureState,
+  DeviceEventEmitter,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import TreeCanvas from '../components/TreeCanvas';
@@ -99,6 +103,9 @@ const GiaPhaScreen: React.FC = () => {
   // recording state
   const [isRecording, setIsRecording] = useState(false);
   const [currentRecordPath, setCurrentRecordPath] = useState<string | null>(null);
+
+  // track if initial load is done
+  const [isDataLoaded, setIsDataLoaded] = useState(false);
 
   // Zoom & Pan states (simplified without Animated)
   const [scale, setScale] = useState(1);
@@ -202,6 +209,9 @@ const GiaPhaScreen: React.FC = () => {
           if (Array.isArray(parsedEv)) setEvents(parsedEv);
         }
       } catch (e) { console.warn('events load error', e); }
+
+      // Mark data as loaded after all loading is done
+      setIsDataLoaded(true);
     })();
   }, []);
 
@@ -273,8 +283,10 @@ const GiaPhaScreen: React.FC = () => {
     createNotifeeChannel();
   }, []);
 
-  // persist events whenever they change
+  // persist events whenever they change (but only after initial load)
   useEffect(() => {
+    if (!isDataLoaded) return; // Skip persist until initial load is complete
+    
     (async () => {
       try {
         await AsyncStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(events));
@@ -282,7 +294,7 @@ const GiaPhaScreen: React.FC = () => {
         console.warn('persist events error', e);
       }
     })();
-  }, [events]);
+  }, [events, isDataLoaded]);
 
   const setPremium = async (value: boolean, skipCoinCheck = false) => {
     if (value && !skipCoinCheck) {
@@ -319,7 +331,7 @@ const GiaPhaScreen: React.FC = () => {
             'Authorization': `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ amount: PREMIUM_COST, reason: 'Premium Upgrade' }),
+          body: JSON.stringify({ amount: PREMIUM_COST * 1000, reason: 'Premium Upgrade' }),
         });
 
         if (!res.ok) {
@@ -482,6 +494,40 @@ const GiaPhaScreen: React.FC = () => {
     const newScale = Math.max(scale - 0.3, 0.5);
     setScale(newScale);
   };
+
+  // Pan gesture handling for smooth dragging
+  const lastPan = useRef({ x: 0, y: 0 });
+  
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (evt, gestureState) => {
+        // Allow movement if there's any drag
+        return Math.abs(gestureState.dx) > 2 || Math.abs(gestureState.dy) > 2;
+      },
+      onPanResponderGrant: () => {
+        // Store current pan values when touch starts
+        lastPan.current = { x: panX, y: panY };
+      },
+      onPanResponderMove: (evt: GestureResponderEvent, gestureState: PanResponderGestureState) => {
+        // Calculate delta from gesture (without dividing by scale first)
+        const dx = gestureState.dx;
+        const dy = gestureState.dy;
+        
+        // Calculate new pan values based on initial position + delta (scaled)
+        const newPanX = lastPan.current.x + dx / scale;
+        const newPanY = lastPan.current.y + dy / scale;
+        
+        console.log('Pan Move:', { dx, dy, newPanX, newPanY, scale });
+        
+        setPanX(newPanX);
+        setPanY(newPanY);
+      },
+      onPanResponderRelease: () => {
+        // Gesture ended
+      },
+    })
+  ).current;
 
   const onTreeContainerLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -708,6 +754,7 @@ const GiaPhaScreen: React.FC = () => {
         const fresh = nextMembers.find(mm => mm.id === memberId) || null;
         setSelectedMember(fresh);
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+        DeviceEventEmitter.emit('giaPhaUpdated');
         return uri;
       }
 
@@ -775,6 +822,7 @@ const GiaPhaScreen: React.FC = () => {
       setSelectedMember(fresh);
       try {
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+        DeviceEventEmitter.emit('giaPhaUpdated');
       } catch (e) {
         console.warn('persist family (pickImage) error', e);
       }
@@ -878,6 +926,7 @@ const GiaPhaScreen: React.FC = () => {
       setSelectedMember(fresh);
       try {
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+        DeviceEventEmitter.emit('giaPhaUpdated');
       } catch (e) {
         console.warn('persist family (audio) error', e);
       }
@@ -939,6 +988,7 @@ const GiaPhaScreen: React.FC = () => {
       setSelectedMember(fresh);
       try {
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
+        DeviceEventEmitter.emit('giaPhaUpdated');
       } catch (e) {
         console.warn('persist family (audio) error', e);
       }
@@ -984,6 +1034,7 @@ const GiaPhaScreen: React.FC = () => {
       setFamilyMembers(next);
       try {
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
+        DeviceEventEmitter.emit('giaPhaUpdated');
       } catch (e) {
         console.warn('persist family (add) error', e);
       }
@@ -1003,6 +1054,7 @@ const GiaPhaScreen: React.FC = () => {
       setFamilyMembers(next);
       try {
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
+        DeviceEventEmitter.emit('giaPhaUpdated');
       } catch (e) {
         console.warn('persist family (update) error', e);
       }
@@ -1032,6 +1084,7 @@ const GiaPhaScreen: React.FC = () => {
             setFamilyMembers(next);
             try {
               await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
+              DeviceEventEmitter.emit('giaPhaUpdated');
             } catch (e) {
               console.warn('persist family (delete) error', e);
             }
@@ -1114,6 +1167,7 @@ const GiaPhaScreen: React.FC = () => {
             const next = events.filter(e => e.id !== id);
             setEvents(next);
             await AsyncStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(next));
+            DeviceEventEmitter.emit('giaPhaUpdated');
           } catch (e) {
             console.warn('delete event error', e);
           }
@@ -1137,6 +1191,7 @@ const GiaPhaScreen: React.FC = () => {
       const next = [createdWithNotify, ...events];
       setEvents(next);
       await AsyncStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(next));
+      DeviceEventEmitter.emit('giaPhaUpdated');
       setShowEventModal(false);
       setEventForm({ ...DEFAULT_EVENT_FORM, memberId: eventForm.memberId || '' });
       Alert.alert('Đã tạo', 'Sự kiện đã được lưu và (nếu khả dụng) lập lịch thông báo.');
@@ -1238,7 +1293,7 @@ const GiaPhaScreen: React.FC = () => {
                 </TouchableOpacity>
               </View>
 
-              <View style={{ flex: 1, backgroundColor: '#fff', overflow: 'hidden', margin: 12, borderRadius: 12 }}>
+              <View style={{ flex: 1, backgroundColor: '#fff', overflow: 'hidden', margin: 12, borderRadius: 12 }} {...panResponder.panHandlers}>
                 <View
                   style={{
                     transform: [

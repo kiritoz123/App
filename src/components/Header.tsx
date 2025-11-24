@@ -12,6 +12,7 @@ import {
   TouchableWithoutFeedback,
   findNodeHandle,
   UIManager,
+  Image,
 } from 'react-native';
 
 const PRIMARY = 'rgba(247, 209, 144, 1)';
@@ -130,7 +131,11 @@ const Header: React.FC<HeaderProps> = ({ onAccountPress, onSearchPress, onSearch
         <View style={styles.row}>
           <TouchableOpacity onPress={onAccountPress} activeOpacity={0.7}>
             <View style={styles.avatarContainer}>
-              <Text style={styles.avatarText}>TK</Text>
+              <Image 
+                source={require('../assets/logoo.jpg')} 
+                style={styles.avatarImage}
+                resizeMode="contain"
+              />
             </View>
           </TouchableOpacity>
 
@@ -206,6 +211,7 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   avatarContainer: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#FFF8F0', justifyContent: 'center', alignItems: 'center' },
+  avatarImage: { width: 32, height: 32, borderRadius: 16 },
   avatarText: { color: PRIMARY, fontWeight: '600', fontSize: 14 },
   bannerContainer: { flex: 1 },
   banner: { backgroundColor: '#FFF8F0', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: PRIMARY },

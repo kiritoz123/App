@@ -135,52 +135,47 @@ const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) =>
 
     setPurchasing(true);
     try {
-      const res = await API.purchaseTemplate(t.id);
-      if (res && res.balance !== undefined) {
-        setBalance(res.balance);
+      // Deduct coins via API
+      const res = await fetch(`https://wibu.tokyo/kinhle/api/user/deduct-coins`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ amount: t.price * 1000, reason: `Mua lời khấn: ${t.title}` }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        Alert.alert('Lỗi', errData?.message || 'Không thể trừ coins. Vui lòng thử lại.');
+        setPurchasing(false);
+        return;
       }
-      if (res && Array.isArray(res.saved)) {
-        setSaved(res.saved);
-        await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(res.saved));
+
+      const data = await res.json();
+      
+      // Update balance from response
+      if (data && data.balance !== undefined) {
+        setBalance(data.balance);
       } else {
-        const s = await AsyncStorage.getItem(SAVED_PRAYERS_KEY);
-        const arr = s ? JSON.parse(s) : [];
-        if (!arr.find((a: any) => a.title === t.title)) {
-          arr.unshift({ title: t.title, content: t.content });
-          await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(arr));
-        }
-        const b = await AsyncStorage.getItem(BALANCE_KEY);
-        const current = b ? Number(b) : 0;
-        const newBalance = current - (t.price || 0);
-        await AsyncStorage.setItem(BALANCE_KEY, String(newBalance));
+        const newBalance = balance - t.price;
         setBalance(newBalance);
       }
+
+      // Add to saved prayers
+      const s = await AsyncStorage.getItem(SAVED_PRAYERS_KEY);
+      const arr = s ? JSON.parse(s) : [];
+      if (!arr.find((a: any) => a.title === t.title)) {
+        arr.unshift({ title: t.title, content: t.content });
+        await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(arr));
+        setSaved(arr);
+      }
+
       Alert.alert('Mua thành công', `Bạn đã mua "${t.title}".`);
       setViewModal(t);
     } catch (err) {
       console.warn('purchase error', err);
-      try {
-        const b = await AsyncStorage.getItem(BALANCE_KEY);
-        const current = b ? Number(b) : 0;
-        if (current < (t.price || 0)) {
-          Alert.alert('Không đủ coin', `Bạn cần ${t.price} coin để mua "${t.title}". Hiện có ${current} coin.`);
-          return;
-        }
-        const newBalance = current - (t.price || 0);
-        await AsyncStorage.setItem(BALANCE_KEY, String(newBalance));
-        const s = await AsyncStorage.getItem(SAVED_PRAYERS_KEY);
-        const arr = s ? JSON.parse(s) : [];
-        if (!arr.find((a: any) => a.title === t.title)) {
-          arr.unshift({ title: t.title, content: t.content });
-          await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(arr));
-        }
-        setBalance(newBalance);
-        setSaved(arr);
-        Alert.alert('Mua thành công (offline)', `Bạn đã mua "${t.title}".`);
-        setViewModal(t);
-      } catch (e) {
-        Alert.alert('Lỗi', 'Không thể mua. Vui lòng thử lại.');
-      }
+      Alert.alert('Lỗi', 'Không thể kết nối đến server. Vui lòng thử lại.');
     } finally {
       setPurchasing(false);
     }

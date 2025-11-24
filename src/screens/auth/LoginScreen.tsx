@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import API from '../../api'; // đảm bảo đường dẫn đúng tới api wrapper của bạn
+import { OTPScreen } from './OTPScreen';
 
 const { width } = Dimensions.get('window');
 
@@ -34,6 +35,9 @@ export const LoginScreen: React.FC<LoginProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [showOTP, setShowOTP] = useState(false);
+  const [verifiedEmail, setVerifiedEmail] = useState('');
+  const [loginToken, setLoginToken] = useState(''); // Store token from login
 
   const handleLogin = async () => {
     if (!email.trim() || !password) {
@@ -43,41 +47,109 @@ export const LoginScreen: React.FC<LoginProps> = ({
     setLoading(true);
     try {
       const data = await API.login(email.trim(), password);
-      if (data && data.token) {
-        await AsyncStorage.setItem('user_token', data.token);
+      console.log('[LoginScreen] Login response:', JSON.stringify(data, null, 2));
+      
+      // Check if login successful - API may return token directly or in success field
+      if (data && (data.token || data.success)) {
+        // Save token from login response
+        const token = data.token;
+        setLoginToken(token);
         
-        // Fetch fresh user data from /api/auth/me
-        try {
-          const userRes = await API.getUserProfile(data.token);
-          console.log('[LoginScreen] User profile from /api/auth/me:', JSON.stringify(userRes, null, 2));
-          if (userRes) {
-            await AsyncStorage.setItem('user', JSON.stringify(userRes));
-          }
-        } catch (err) {
-          console.warn('Failed to fetch user profile after login:', err);
-          // Fallback to login response if /api/auth/me fails
-          await AsyncStorage.setItem('user', JSON.stringify(data.user || {}));
-        }
-        
-        // Emit event to notify other screens to refresh user data
-        DeviceEventEmitter.emit && DeviceEventEmitter.emit('userUpdated');
-        
-        onLoginSuccess && onLoginSuccess();
+        // Login successful, now send OTP
+        setLoading(false);
+        await sendOTP(email.trim());
       } else {
-        Alert.alert('Đăng nhập thất bại', data?.message || 'Không nhận được xác thực từ server.');
+        setLoading(false);
+        Alert.alert('Đăng nhập thất bại', data?.message || 'Email hoặc mật khẩu không đúng.');
       }
     } catch (err: any) {
+      setLoading(false);
       const msg = err?.response?.data?.message || err.message || 'Lỗi khi đăng nhập';
       Alert.alert('Đăng nhập thất bại', msg);
-    } finally {
-      setLoading(false);
     }
+  };
+
+  const sendOTP = async (emailAddress: string) => {
+    try {
+      const response = await fetch(
+        `https://wibu.tokyo/nonsong/send-otp?email=${encodeURIComponent(emailAddress)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: '',
+        }
+      );
+
+      const data = await response.json();
+
+      if (response.ok) {
+        setVerifiedEmail(emailAddress);
+        setShowOTP(true);
+      } else {
+        Alert.alert('Lỗi', data.message || 'Không thể gửi OTP. Vui lòng thử lại.');
+      }
+    } catch (error) {
+      console.error('Send OTP error:', error);
+      Alert.alert('Lỗi', 'Không thể kết nối đến server. Vui lòng thử lại.');
+    }
+  };
+
+  const handleOTPVerifySuccess = async (otpToken: string) => {
+    // OTP verified successfully, now complete login with the original login token
+    try {
+      // Use the token from login API, not from OTP verification
+      const tokenToUse = loginToken;
+      
+      if (!tokenToUse) {
+        Alert.alert('Lỗi', 'Không tìm thấy token đăng nhập. Vui lòng thử lại.');
+        return;
+      }
+      
+      await AsyncStorage.setItem('user_token', tokenToUse);
+      
+      // Fetch fresh user data from /api/auth/me using the login token
+      try {
+        const userRes = await API.getUserProfile(tokenToUse);
+        console.log('[LoginScreen] User profile from /api/auth/me:', JSON.stringify(userRes, null, 2));
+        if (userRes) {
+          await AsyncStorage.setItem('user', JSON.stringify(userRes));
+        }
+      } catch (err) {
+        console.warn('Failed to fetch user profile after login:', err);
+      }
+      
+      // Emit event to notify other screens to refresh user data
+      DeviceEventEmitter.emit && DeviceEventEmitter.emit('userUpdated');
+      
+      onLoginSuccess && onLoginSuccess();
+    } catch (err) {
+      console.error('Error saving user data:', err);
+      Alert.alert('Lỗi', 'Không thể lưu thông tin đăng nhập. Vui lòng thử lại.');
+    }
+  };
+
+  const handleBackFromOTP = () => {
+    setShowOTP(false);
+    setVerifiedEmail('');
   };
 
   const handleGoogleLogin = () => {
     // nếu không dùng Google, bạn có thể chuyển sang flow khác hoặc bỏ
     Alert.alert('Không khả dụng', 'Đăng nhập bằng Google chưa được kích hoạt.');
   };
+
+  // Show OTP screen if needed
+  if (showOTP) {
+    return (
+      <OTPScreen
+        email={verifiedEmail}
+        onVerifySuccess={handleOTPVerifySuccess}
+        onBack={handleBackFromOTP}
+      />
+    );
+  }
 
   return (
     <>

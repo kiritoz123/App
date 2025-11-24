@@ -12,6 +12,7 @@ import {
   Animated,
   StyleSheet,
   TextInput,
+  ActivityIndicator,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { globalStyles } from '../styles/globalStyles';
@@ -20,10 +21,27 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import TopUpScreen from './TopUpScreen';
 import StoreSelectionScreen from './DeXuatNhaBanHangScreen';
 import axios from 'axios';
+import API from '../api';
 
 type SavedPrayer = {
   title: string;
   content: string;
+};
+
+type MemoryFolder = {
+  id: string;
+  name: string;
+  icon: string;
+  createdAt: string;
+  items: MemoryItem[];
+};
+
+type MemoryItem = {
+  id: string;
+  type: 'image' | 'audio' | 'text';
+  content: string; // URL for image/audio, text content for text
+  title?: string;
+  createdAt: string;
 };
 
 type User = {
@@ -40,6 +58,7 @@ const PRIMARY = '#7F1313'; // brown-red requested
 const GOLD = '#FBB03B';
 const USER_KEY = 'user'; // local cached user
 const SAVED_PRAYERS_KEY = '@saved_prayers';
+const MEMORY_FOLDERS_KEY = '@memory_folders_v1';
 const RATE_VND_PER_COIN = 1000;
 
 const DEFAULT_BACKEND_LOCAL = 'https://wibu.tokyo/kinhle';
@@ -109,14 +128,134 @@ const CaNhanScreen: React.FC = () => {
 
   const [notify, setNotify] = useState<{ visible: boolean; message: string; type: 'success' | 'error' }>({ visible: false, message: '', type: 'success' });
 
+  // Stats from GiaPhaScreen
+  const [familyMembersCount, setFamilyMembersCount] = useState<number>(0);
+  const [eventsCount, setEventsCount] = useState<number>(0);
+  const [memorialsCount, setMemorialsCount] = useState<number>(0);
+
+  // Memory folders system
+  const [memoryFolders, setMemoryFolders] = useState<MemoryFolder[]>([]);
+  const [showFoldersModal, setShowFoldersModal] = useState<boolean>(false);
+  const [showCreateFolderModal, setShowCreateFolderModal] = useState<boolean>(false);
+  const [selectedFolder, setSelectedFolder] = useState<MemoryFolder | null>(null);
+  const [newFolderName, setNewFolderName] = useState<string>('');
+  const [newFolderIcon, setNewFolderIcon] = useState<string>('📁');
+
+  // Prayer library
+  const [showPrayerLibraryModal, setShowPrayerLibraryModal] = useState<boolean>(false);
+  const [prayerLibrary, setPrayerLibrary] = useState<any[]>([]);
+  const [loadingPrayers, setLoadingPrayers] = useState<boolean>(false);
+
   useEffect(() => {
     loadUserAndPrayers();
-    const sub = DeviceEventEmitter.addListener('userUpdated', async () => {
+    loadGiaPhaStats();
+    loadMemoryFolders();
+    loadPrayerLibrary();
+    
+    const userSub = DeviceEventEmitter.addListener('userUpdated', async () => {
       console.log('[CaNhanScreen] userUpdated event received, reloading user data...');
       await loadUserAndPrayers();
     });
-    return () => sub && sub.remove && sub.remove();
+    
+    const giaphaSub = DeviceEventEmitter.addListener('giaPhaUpdated', async () => {
+      console.log('[CaNhanScreen] giaPhaUpdated event received, reloading stats...');
+      await loadGiaPhaStats();
+    });
+    
+    // Listen for tab change to refresh data
+    const tabSub = DeviceEventEmitter.addListener('tabChanged', async (tab: string) => {
+      if (tab === 'canhan') {
+        console.log('[CaNhanScreen] Tab focused, reloading all data...');
+        await loadUserAndPrayers();
+        await loadGiaPhaStats();
+        await loadMemoryFolders();
+        await loadPrayerLibrary();
+      }
+    });
+    
+    return () => {
+      userSub && userSub.remove && userSub.remove();
+      giaphaSub && giaphaSub.remove && giaphaSub.remove();
+      tabSub && tabSub.remove && tabSub.remove();
+    };
   }, []);
+
+  // Load statistics from GiaPhaScreen storage
+  const loadGiaPhaStats = async () => {
+    try {
+      // Load family members
+      const familyData = await AsyncStorage.getItem('giapha_family_v1');
+      if (familyData) {
+        const members = JSON.parse(familyData);
+        const count = Array.isArray(members) ? members.length : 0;
+        console.log('[CaNhanScreen] Family members count:', count);
+        setFamilyMembersCount(count);
+      } else {
+        console.log('[CaNhanScreen] No family data found');
+        setFamilyMembersCount(0);
+      }
+
+      // Load events from ALL sources (like LichScreen does)
+      let totalEvents = 0;
+      
+      // 1. User events from LichScreen
+      const userEventsData = await AsyncStorage.getItem('@app_events_v1');
+      let userEvents: any[] = [];
+      if (userEventsData) {
+        userEvents = JSON.parse(userEventsData);
+        if (Array.isArray(userEvents)) {
+          totalEvents += userEvents.length;
+          console.log('[CaNhanScreen] User events:', userEvents.length);
+        }
+      }
+      
+      // 2. GiaPha events
+      const giaphaEventsData = await AsyncStorage.getItem('giapha_events_v1');
+      if (giaphaEventsData) {
+        const giaphaEvents = JSON.parse(giaphaEventsData);
+        if (Array.isArray(giaphaEvents)) {
+          totalEvents += giaphaEvents.length;
+          console.log('[CaNhanScreen] GiaPha events:', giaphaEvents.length);
+        }
+      }
+      
+      // 3. Festival events count (cached by LichScreen)
+      const festivalsCountData = await AsyncStorage.getItem('@festivals_count_v1');
+      if (festivalsCountData) {
+        try {
+          const festivalsCount = JSON.parse(festivalsCountData);
+          if (typeof festivalsCount === 'number') {
+            totalEvents += festivalsCount;
+            console.log('[CaNhanScreen] Festivals count:', festivalsCount);
+          }
+        } catch (e) {
+          console.warn('[CaNhanScreen] Parse festivals count error', e);
+        }
+      }
+      
+      console.log('[CaNhanScreen] Total events count:', totalEvents);
+      setEventsCount(totalEvents);
+
+      // Load memorials (kỷ niệm) - tính tổng albums và audioNotes từ tất cả members
+      if (familyData) {
+        const members = JSON.parse(familyData);
+        if (Array.isArray(members)) {
+          let totalMemorials = 0;
+          members.forEach((member: any) => {
+            const albumsCount = Array.isArray(member.albums) ? member.albums.length : 0;
+            const audioCount = Array.isArray(member.audioNotes) ? member.audioNotes.length : 0;
+            totalMemorials += albumsCount + audioCount;
+          });
+          console.log('[CaNhanScreen] Memorials count:', totalMemorials);
+          setMemorialsCount(totalMemorials);
+        }
+      } else {
+        setMemorialsCount(0);
+      }
+    } catch (e) {
+      console.warn('Error loading GiaPha stats:', e);
+    }
+  };
 
   // load user: prefer backend if token exists, otherwise fallback to local cached USER_KEY
   const loadUserAndPrayers = async () => {
@@ -158,6 +297,236 @@ const CaNhanScreen: React.FC = () => {
     } catch (e) {
       console.warn('loadUserAndPrayers', e);
     }
+  };
+
+  // Load memory folders
+  const loadMemoryFolders = async () => {
+    try {
+      const data = await AsyncStorage.getItem(MEMORY_FOLDERS_KEY);
+      if (data) {
+        const folders = JSON.parse(data);
+        setMemoryFolders(Array.isArray(folders) ? folders : []);
+      }
+    } catch (e) {
+      console.warn('Error loading memory folders:', e);
+    }
+  };
+
+  // Load prayer library from API (same as HuongDanLoiKhanScreen)
+  const loadPrayerLibrary = async () => {
+    setLoadingPrayers(true);
+    try {
+      const remote = await API.getPrayerTemplates();
+      if (Array.isArray(remote) && remote.length) {
+        const mapped = remote.map((r: any, i: number) => ({
+          id: r.id ?? r._id ?? i,
+          title: r.title || r.name || r.heading || '',
+          occasion: r.occasion || r.event || r.category || '',
+          price: r.price ?? r.cost ?? 0,
+          content: r.content || r.body || r.description || '',
+          guide: r.guide || r.instructions || 'Hướng dẫn: Thắp hương và đọc lời khấn với lòng thành kính.',
+          icon: r.icon || '🙏',
+        }));
+        setPrayerLibrary(mapped);
+      } else {
+        // Fallback to default prayers if API fails
+        setPrayerLibrary([
+          { id: 1, title: 'Lời khấn Tết chuẩn', occasion: 'Tết Nguyên Đán', price: 10, content: 'Lời khấn Tết — nội dung mẫu chi tiết...', guide: 'Hướng dẫn: Thắp hương, chuẩn bị mâm ngũ quả, đọc lời khấn 3 lần.', icon: '🎉' },
+          { id: 2, title: 'Lời khấn cúng rằm', occasion: 'Rằm tháng', price: 6, content: 'Lời khấn cúng rằm — nội dung mẫu...', guide: 'Hướng dẫn: Thắp hương vào buổi chiều, dâng hoa quả, đọc với lòng thành.', icon: '🌕' },
+        ]);
+      }
+    } catch (err) {
+      console.warn('Prayer templates load failed, using fallback', err);
+      setPrayerLibrary([
+        { id: 1, title: 'Lời khấn Tết chuẩn', occasion: 'Tết Nguyên Đán', price: 10, content: 'Lời khấn Tết — nội dung mẫu chi tiết...', guide: 'Hướng dẫn: Thắp hương, chuẩn bị mâm ngũ quả, đọc lời khấn 3 lần.', icon: '🎉' },
+        { id: 2, title: 'Lời khấn cúng rằm', occasion: 'Rằm tháng', price: 6, content: 'Lời khấn cúng rằm — nội dung mẫu...', guide: 'Hướng dẫn: Thắp hương vào buổi chiều, dâng hoa quả, đọc với lòng thành.', icon: '🌕' },
+      ]);
+    } finally {
+      setLoadingPrayers(false);
+    }
+  };
+
+  // Check if prayer is purchased
+  const isPrayerPurchased = (prayer: any) => {
+    return savedPrayers.some((p) => p.title === prayer.title);
+  };
+
+  // Handle prayer click - purchase if needed, or view if already purchased
+  const handlePrayerClick = async (prayer: any) => {
+    // Free prayer or already purchased - show directly
+    if (prayer.price === 0 || isPrayerPurchased(prayer)) {
+      Alert.alert(
+        prayer.title,
+        `${prayer.guide}\n\n━━━━━━━━━━━━━━━━\n\nLỜI KHẤN:\n\n${prayer.content}`,
+        [
+          { text: 'Đóng', style: 'cancel' },
+          {
+            text: 'Lưu lại',
+            onPress: async () => {
+              const exists = savedPrayers.find((p) => p.title === prayer.title);
+              if (exists) {
+                Alert.alert('Thông báo', 'Lời khấn này đã có trong danh sách của bạn');
+                return;
+              }
+              const updated = [{ title: prayer.title, content: prayer.content }, ...savedPrayers];
+              setSavedPrayers(updated);
+              try {
+                await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(updated));
+                setNotify({ visible: true, message: 'Đã lưu lời khấn', type: 'success' });
+              } catch (e) {
+                console.warn('save prayer error', e);
+              }
+            },
+          },
+        ],
+        { cancelable: true }
+      );
+      return;
+    }
+
+    // Premium prayer - need to purchase
+    const token = await AsyncStorage.getItem('user_token');
+    if (!token) {
+      Alert.alert(
+        'Cần đăng nhập',
+        'Bạn cần đăng nhập để mua lời khấn premium. Vui lòng đăng nhập để tiếp tục.',
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
+    // Check balance
+    if (balanceCoins < prayer.price) {
+      Alert.alert(
+        'Không đủ coin',
+        `Bạn cần ${prayer.price} coin để mua "${prayer.title}".\n\nSố dư hiện tại: ${balanceCoins} coin\n\nVui lòng nạp thêm coin để tiếp tục.`,
+        [
+          { text: 'Hủy', style: 'cancel' },
+          { text: 'Nạp coin', onPress: () => setShowTopUpModal(true) },
+        ]
+      );
+      return;
+    }
+
+    // Confirm purchase
+    Alert.alert(
+      'Xác nhận mua',
+      `Bạn có muốn mua "${prayer.title}" với giá ${prayer.price} coin không?\n\nSố dư sau khi mua: ${balanceCoins - prayer.price} coin`,
+      [
+        { text: 'Hủy', style: 'cancel' },
+        {
+          text: 'Mua',
+          onPress: async () => {
+            try {
+              // Deduct coins via API
+              const res = await fetch(`${BACKEND_BASE}/api/user/deduct-coins`, {
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${token}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ amount: prayer.price * 1000, reason: `Mua lời khấn: ${prayer.title}` }),
+              });
+
+              if (!res.ok) {
+                const errData = await res.json().catch(() => null);
+                Alert.alert('Lỗi', errData?.message || 'Không thể trừ coins. Vui lòng thử lại.');
+                return;
+              }
+
+              const data = await res.json();
+              
+              // Update balance from response
+              if (data && data.balance !== undefined) {
+                const newBalance = Math.floor(data.balance / RATE_VND_PER_COIN);
+                setBalanceCoins(newBalance);
+              } else {
+                // Fallback: deduct locally
+                const newBalance = balanceCoins - prayer.price;
+                setBalanceCoins(newBalance);
+              }
+
+              // Add to saved prayers
+              const updated = [{ title: prayer.title, content: prayer.content }, ...savedPrayers];
+              setSavedPrayers(updated);
+              await AsyncStorage.setItem(SAVED_PRAYERS_KEY, JSON.stringify(updated));
+
+              setNotify({ visible: true, message: `Đã mua "${prayer.title}"`, type: 'success' });
+
+              // Show the prayer
+              setTimeout(() => {
+                Alert.alert(
+                  prayer.title,
+                  `${prayer.guide}\n\n━━━━━━━━━━━━━━━━\n\nLỜI KHẤN:\n\n${prayer.content}`,
+                  [{ text: 'Đóng' }]
+                );
+              }, 500);
+            } catch (err) {
+              console.warn('Purchase error:', err);
+              Alert.alert('Lỗi', 'Không thể kết nối đến server. Vui lòng thử lại.');
+
+              setTimeout(() => {
+                Alert.alert(
+                  prayer.title,
+                  `${prayer.guide}\n\n━━━━━━━━━━━━━━━━\n\nLỜI KHẤN:\n\n${prayer.content}`,
+                  [{ text: 'Đóng' }]
+                );
+              }, 500);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // Create new folder
+  const createFolder = async () => {
+    if (!newFolderName.trim()) {
+      Alert.alert('Lỗi', 'Vui lòng nhập tên thư mục');
+      return;
+    }
+
+    const newFolder: MemoryFolder = {
+      id: `folder-${Date.now()}`,
+      name: newFolderName.trim(),
+      icon: newFolderIcon,
+      createdAt: new Date().toISOString(),
+      items: [],
+    };
+
+    const updated = [newFolder, ...memoryFolders];
+    setMemoryFolders(updated);
+    
+    try {
+      await AsyncStorage.setItem(MEMORY_FOLDERS_KEY, JSON.stringify(updated));
+      setShowCreateFolderModal(false);
+      setNewFolderName('');
+      setNewFolderIcon('📁');
+      Alert.alert('Thành công', `Đã tạo thư mục "${newFolder.name}"`);
+    } catch (e) {
+      console.warn('Error saving folder:', e);
+      Alert.alert('Lỗi', 'Không thể lưu thư mục');
+    }
+  };
+
+  // Delete folder
+  const deleteFolder = async (folderId: string) => {
+    Alert.alert('Xác nhận xóa', 'Bạn có chắc muốn xóa thư mục này?', [
+      { text: 'Hủy', style: 'cancel' },
+      {
+        text: 'Xóa',
+        style: 'destructive',
+        onPress: async () => {
+          const updated = memoryFolders.filter((f) => f.id !== folderId);
+          setMemoryFolders(updated);
+          try {
+            await AsyncStorage.setItem(MEMORY_FOLDERS_KEY, JSON.stringify(updated));
+          } catch (e) {
+            console.warn('Error deleting folder:', e);
+          }
+        },
+      },
+    ]);
   };
 
   const handleTxUpdate = async (tx: any) => {
@@ -218,12 +587,12 @@ const CaNhanScreen: React.FC = () => {
   const profileName = user?.email || user?.name || 'Khách';
   const initials = (user?.email || user?.name || 'KH').substring(0, 2).toUpperCase();
 
-  // quick actions (UNIFIED color scheme: primary + subtle bg)
+  // quick actions - open memory folders modal
   const quickActions = [
-    { label: 'Sự kiện', count: 3, icon: '📅', onPress: () => Alert.alert('Sự kiện', 'Mở Sự kiện (demo)') },
-    { label: 'Yêu thích', count: 12, icon: '❤️', onPress: () => Alert.alert('Yêu thích', 'Mở Yêu thích (demo)') },
-    { label: 'Album', count: 8, icon: '🖼️', onPress: () => Alert.alert('Album', 'Mở Album (demo)') },
-    { label: 'Ghi âm', count: 5, icon: '🎤', onPress: () => Alert.alert('Ghi âm', 'Mở Ghi âm (demo)') },
+    { label: 'Kỷ niệm', count: memoryFolders.length, icon: '📁', onPress: () => setShowFoldersModal(true) },
+    { label: 'Sự kiện', count: eventsCount, icon: '📅', onPress: () => Alert.alert('Sự kiện', 'Mở Sự kiện (demo)') },
+    { label: 'Gia phả', count: familyMembersCount, icon: '👪', onPress: () => Alert.alert('Gia phả', 'Mở Gia phả (demo)') },
+    { label: 'Lưu trữ', count: memorialsCount, icon: '💾', onPress: () => setShowFoldersModal(true) },
   ];
 
   // saved prayers helpers
@@ -339,15 +708,15 @@ const CaNhanScreen: React.FC = () => {
 
             <View style={globalStyles.profileStats}>
               <View style={globalStyles.profileStat}>
-                <Text style={globalStyles.profileStatNumber}>24</Text>
+                <Text style={globalStyles.profileStatNumber}>{familyMembersCount}</Text>
                 <Text style={globalStyles.profileStatLabel}>Thành viên</Text>
               </View>
               <View style={[globalStyles.profileStat, globalStyles.profileStatBorder]}>
-                <Text style={[globalStyles.profileStatNumber, { color: GOLD }]}>15</Text>
+                <Text style={[globalStyles.profileStatNumber, { color: GOLD }]}>{eventsCount}</Text>
                 <Text style={globalStyles.profileStatLabel}>Sự kiện</Text>
               </View>
               <View style={globalStyles.profileStat}>
-                <Text style={[globalStyles.profileStatNumber, { color: PRIMARY }]}>48</Text>
+                <Text style={[globalStyles.profileStatNumber, { color: PRIMARY }]}>{memorialsCount}</Text>
                 <Text style={globalStyles.profileStatLabel}>Kỷ niệm</Text>
               </View>
             </View>
@@ -389,15 +758,40 @@ const CaNhanScreen: React.FC = () => {
 
           <View style={[globalStyles.menuCard, { borderColor: 'rgba(127,19,19,0.06)' }]}>
             {[
-              { label: 'Nạp tiền', action: () => setShowTopUpModal(true) },
-              { label: 'Tạo lời khấn', action: () => setShowCreatePrayerModal(true) },
-              { label: 'Lời khấn đã lưu', action: () => setShowSavedModal(true) },
-              { label: 'Cửa hàng', action: () => setShowStoreModal(true) },
-              { label: 'Thông báo', action: () => setNotify({ visible: true, message: 'Chưa có thông báo mới', type: 'success' }) },
+              { 
+                label: 'Nạp tiền', 
+                action: () => setShowTopUpModal(true),
+                icon: <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M3 7h15a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3V7z" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /><Path d="M21 9v2" stroke={PRIMARY} strokeWidth="1.6" strokeLinecap="round" /></Svg>
+              },
+              { 
+                label: 'Tạo lời khấn', 
+                action: () => setShowCreatePrayerModal(true),
+                icon: <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M12 5v14M5 12h14" stroke={PRIMARY} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></Svg>
+              },
+              { 
+                label: 'Kho lời khấn', 
+                action: () => setShowPrayerLibraryModal(true),
+                icon: <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /><Path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></Svg>
+              },
+              { 
+                label: 'Lời khấn đã lưu', 
+                action: () => setShowSavedModal(true),
+                icon: <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></Svg>
+              },
+              { 
+                label: 'Cửa hàng', 
+                action: () => setShowStoreModal(true),
+                icon: <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /><Path d="M9 22V12h6v10" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></Svg>
+              },
+              { 
+                label: 'Thông báo', 
+                action: () => setNotify({ visible: true, message: 'Chưa có thông báo mới', type: 'success' }),
+                icon: <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /><Path d="M13.73 21a2 2 0 0 1-3.46 0" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></Svg>
+              },
             ].map((item, i) => (
               <TouchableOpacity key={i} style={[globalStyles.menuItem, { borderBottomColor: 'rgba(127,19,19,0.06)' }]} onPress={() => item.action && item.action()}>
                 <View style={[globalStyles.menuIcon, { backgroundColor: 'rgba(127,19,19,0.03)' }]}>
-                  <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M3 7h15a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3V7z" stroke={PRIMARY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></Svg>
+                  {item.icon}
                 </View>
                 <Text style={[globalStyles.menuLabel, { color: PRIMARY }]}>{item.label}</Text>
                 <View style={{ width: 20 }} />
@@ -524,6 +918,309 @@ const CaNhanScreen: React.FC = () => {
           <StoreSelectionScreen navigation={{ navigate: (_: string, __?: any) => {}, goBack: () => setShowStoreModal(false) } as any} />
         </SafeAreaView>
       </Modal>
+
+      {/* Prayer Library Modal */}
+      <Modal visible={showPrayerLibraryModal} animationType="slide" onRequestClose={() => setShowPrayerLibraryModal(false)}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: BEIGE }}>
+          <View style={styles.topUpHeader}>
+            <Text style={styles.topUpTitle}>Kho lời khấn</Text>
+            <TouchableOpacity onPress={() => setShowPrayerLibraryModal(false)}><CloseIcon /></TouchableOpacity>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16 }}>
+            <View style={{ backgroundColor: '#fff', padding: 16, borderRadius: 12, marginBottom: 16 }}>
+              <Text style={{ fontSize: 14, color: '#6b7280', lineHeight: 20 }}>
+                💡 Hướng dẫn: Chọn lời khấn phù hợp với nhu cầu của bạn. Mỗi lời khấn đi kèm với hướng dẫn thực hiện chi tiết.
+              </Text>
+            </View>
+
+            {loadingPrayers ? (
+              <View style={{ padding: 40, alignItems: 'center' }}>
+                <ActivityIndicator size="large" color={PRIMARY} />
+                <Text style={{ marginTop: 12, color: '#6b7280' }}>Đang tải...</Text>
+              </View>
+            ) : prayerLibrary.length === 0 ? (
+              <View style={{ padding: 32, alignItems: 'center', backgroundColor: '#fff', borderRadius: 12 }}>
+                <Text style={{ fontSize: 48, marginBottom: 12 }}>📖</Text>
+                <Text style={{ color: '#6b7280', textAlign: 'center' }}>Chưa có lời khấn nào</Text>
+              </View>
+            ) : (
+              prayerLibrary.map((prayer) => {
+                const isPurchased = isPrayerPurchased(prayer);
+                const isFree = prayer.price === 0;
+                
+                return (
+                  <TouchableOpacity
+                    key={prayer.id}
+                    style={{
+                      backgroundColor: '#fff',
+                      borderRadius: 12,
+                      padding: 16,
+                      marginBottom: 12,
+                      shadowColor: '#000',
+                      shadowOpacity: 0.05,
+                      shadowRadius: 8,
+                      shadowOffset: { width: 0, height: 2 },
+                    }}
+                    onPress={() => handlePrayerClick(prayer)}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+                      <View
+                        style={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: 24,
+                          backgroundColor: BEIGE,
+                          justifyContent: 'center',
+                          alignItems: 'center',
+                          marginRight: 12,
+                        }}
+                      >
+                        <Text style={{ fontSize: 24 }}>{prayer.icon}</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 16, fontWeight: '700', color: PRIMARY, marginBottom: 4 }}>{prayer.title}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <Text style={{ fontSize: 13, color: GOLD, fontWeight: '600' }}>{prayer.occasion}</Text>
+                          {prayer.price > 0 && !isPurchased && (
+                            <Text style={{ fontSize: 12, color: '#ef4444', fontWeight: '700' }}>💰 {prayer.price} coin</Text>
+                          )}
+                          {isPurchased && (
+                            <Text style={{ fontSize: 12, color: '#10b981', fontWeight: '700' }}>✓ Đã mua</Text>
+                          )}
+                        </View>
+                      </View>
+                      <View style={{ paddingLeft: 8 }}>
+                        {isPurchased || isFree ? (
+                          <Text style={{ color: PRIMARY, fontSize: 14, fontWeight: '700' }}>Xem</Text>
+                        ) : (
+                          <Text style={{ color: GOLD, fontSize: 14, fontWeight: '700' }}>Mua</Text>
+                        )}
+                      </View>
+                    </View>
+
+                    <View
+                      style={{
+                        backgroundColor: BEIGE,
+                        padding: 12,
+                        borderRadius: 8,
+                        borderLeftWidth: 3,
+                        borderLeftColor: PRIMARY,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: '#374151', fontWeight: '600', marginBottom: 4 }}>📖 Hướng dẫn:</Text>
+                      <Text style={{ fontSize: 12, color: '#6b7280', lineHeight: 18 }} numberOfLines={3}>
+                        {prayer.guide}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })
+            )}
+
+            <View style={{ height: 20 }} />
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Memory Folders Modal */}
+      <Modal visible={showFoldersModal} animationType="slide" onRequestClose={() => setShowFoldersModal(false)}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: BEIGE }}>
+          <View style={styles.topUpHeader}>
+            <Text style={styles.topUpTitle}>Thư mục kỷ niệm</Text>
+            <TouchableOpacity onPress={() => setShowFoldersModal(false)}><CloseIcon /></TouchableOpacity>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16 }}>
+            <TouchableOpacity
+              style={{
+                backgroundColor: PRIMARY,
+                padding: 16,
+                borderRadius: 12,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginBottom: 16,
+              }}
+              onPress={() => setShowCreateFolderModal(true)}
+            >
+              <Text style={{ color: '#fff', fontWeight: '700', fontSize: 16 }}>+ Tạo thư mục mới</Text>
+            </TouchableOpacity>
+
+            {memoryFolders.length === 0 ? (
+              <View style={{ padding: 32, alignItems: 'center', backgroundColor: '#fff', borderRadius: 12 }}>
+                <Text style={{ fontSize: 48, marginBottom: 12 }}>📁</Text>
+                <Text style={{ color: '#6b7280', textAlign: 'center' }}>Chưa có thư mục nào.{'\n'}Tạo thư mục để lưu trữ kỷ niệm.</Text>
+              </View>
+            ) : (
+              <View style={{ gap: 12 }}>
+                {memoryFolders.map((folder) => (
+                  <TouchableOpacity
+                    key={folder.id}
+                    style={{
+                      backgroundColor: '#fff',
+                      padding: 16,
+                      borderRadius: 12,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      shadowColor: '#000',
+                      shadowOpacity: 0.05,
+                      shadowRadius: 8,
+                      shadowOffset: { width: 0, height: 2 },
+                    }}
+                    onPress={() => setSelectedFolder(folder)}
+                  >
+                    <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: BEIGE, justifyContent: 'center', alignItems: 'center', marginRight: 12 }}>
+                      <Text style={{ fontSize: 24 }}>{folder.icon}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 16, fontWeight: '700', color: PRIMARY }}>{folder.name}</Text>
+                      <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 2 }}>{folder.items.length} mục</Text>
+                    </View>
+                    <TouchableOpacity onPress={() => deleteFolder(folder.id)} style={{ padding: 8 }}>
+                      <Text style={{ color: '#ef4444', fontWeight: '700' }}>Xóa</Text>
+                    </TouchableOpacity>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Create Folder Modal */}
+      <Modal visible={showCreateFolderModal} animationType="fade" transparent onRequestClose={() => setShowCreateFolderModal(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 20 }}>
+          <View style={{ backgroundColor: '#fff', borderRadius: 16, padding: 20 }}>
+            <Text style={{ fontSize: 18, fontWeight: '700', color: PRIMARY, marginBottom: 16 }}>Tạo thư mục mới</Text>
+            
+            <Text style={{ fontSize: 14, color: '#6b7280', marginBottom: 8 }}>Tên thư mục</Text>
+            <TextInput
+              style={{
+                borderWidth: 1,
+                borderColor: '#d1d5db',
+                borderRadius: 8,
+                padding: 12,
+                fontSize: 15,
+                marginBottom: 16,
+              }}
+              placeholder="Nhập tên thư mục..."
+              value={newFolderName}
+              onChangeText={setNewFolderName}
+            />
+
+            <Text style={{ fontSize: 14, color: '#6b7280', marginBottom: 8 }}>Icon (chọn emoji)</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 20 }}>
+              {['📁', '📷', '🎤', '📝', '❤️', '🎉', '🎂', '👪', '🏠', '✈️', '🎨', '📚'].map((icon) => (
+                <TouchableOpacity
+                  key={icon}
+                  onPress={() => setNewFolderIcon(icon)}
+                  style={{
+                    width: 48,
+                    height: 48,
+                    borderRadius: 24,
+                    backgroundColor: newFolderIcon === icon ? PRIMARY : '#f3f4f6',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    marginRight: 8,
+                  }}
+                >
+                  <Text style={{ fontSize: 24 }}>{icon}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <TouchableOpacity
+                onPress={() => { setShowCreateFolderModal(false); setNewFolderName(''); setNewFolderIcon('📁'); }}
+                style={{ flex: 1, padding: 14, borderRadius: 8, backgroundColor: '#f3f4f6', alignItems: 'center' }}
+              >
+                <Text style={{ color: '#111827', fontWeight: '700' }}>Hủy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={createFolder}
+                style={{ flex: 1, padding: 14, borderRadius: 8, backgroundColor: PRIMARY, alignItems: 'center' }}
+              >
+                <Text style={{ color: '#fff', fontWeight: '700' }}>Tạo</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Folder Detail Modal (Selected Folder) */}
+      {selectedFolder && (
+        <Modal visible={!!selectedFolder} animationType="slide" onRequestClose={() => setSelectedFolder(null)}>
+          <SafeAreaView style={{ flex: 1, backgroundColor: BEIGE }}>
+            <View style={styles.topUpHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <Text style={{ fontSize: 28, marginRight: 8 }}>{selectedFolder.icon}</Text>
+                <Text style={styles.topUpTitle}>{selectedFolder.name}</Text>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedFolder(null)}><CloseIcon /></TouchableOpacity>
+            </View>
+
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              <View style={{ flexDirection: 'row', gap: 12, marginBottom: 16 }}>
+                <TouchableOpacity
+                  style={{ flex: 1, backgroundColor: PRIMARY, padding: 14, borderRadius: 8, alignItems: 'center' }}
+                  onPress={() => Alert.alert('Thêm ảnh', 'Tính năng upload ảnh sẽ được thêm')}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700' }}>📷 Thêm ảnh</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{ flex: 1, backgroundColor: GOLD, padding: 14, borderRadius: 8, alignItems: 'center' }}
+                  onPress={() => Alert.alert('Ghi âm', 'Tính năng ghi âm sẽ được thêm')}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700' }}>🎤 Ghi âm</Text>
+                </TouchableOpacity>
+              </View>
+
+              <TouchableOpacity
+                style={{ backgroundColor: '#fff', padding: 14, borderRadius: 8, alignItems: 'center', marginBottom: 16 }}
+                onPress={() => Alert.alert('Thêm văn bản', 'Tính năng thêm văn bản sẽ được thêm')}
+              >
+                <Text style={{ color: PRIMARY, fontWeight: '700' }}>📝 Thêm văn bản</Text>
+              </TouchableOpacity>
+
+              {selectedFolder.items.length === 0 ? (
+                <View style={{ padding: 32, alignItems: 'center', backgroundColor: '#fff', borderRadius: 12 }}>
+                  <Text style={{ fontSize: 48, marginBottom: 12 }}>📭</Text>
+                  <Text style={{ color: '#6b7280', textAlign: 'center' }}>Thư mục trống.{'\n'}Thêm ảnh, ghi âm hoặc văn bản.</Text>
+                </View>
+              ) : (
+                <View style={{ gap: 12 }}>
+                  {selectedFolder.items.map((item) => (
+                    <View
+                      key={item.id}
+                      style={{
+                        backgroundColor: '#fff',
+                        padding: 16,
+                        borderRadius: 12,
+                        shadowColor: '#000',
+                        shadowOpacity: 0.05,
+                        shadowRadius: 8,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <Text style={{ fontSize: 24, marginRight: 12 }}>
+                          {item.type === 'image' ? '📷' : item.type === 'audio' ? '🎤' : '📝'}
+                        </Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontWeight: '700', color: PRIMARY }}>{item.title || 'Không có tiêu đề'}</Text>
+                          <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
+                            {new Date(item.createdAt).toLocaleDateString('vi-VN')}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
+      )}
     </>
   );
 };

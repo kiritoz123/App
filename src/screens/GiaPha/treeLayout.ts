@@ -5,8 +5,9 @@ const { width: screenWidth } = Dimensions.get('window');
 
 export const NODE_WIDTH = 100;
 export const NODE_HEIGHT = 100;
-export const HORIZONTAL_SPACING = 60;
-export const VERTICAL_SPACING = 120;
+export const HORIZONTAL_SPACING = 120; // Increased from 60 to 120 for more space between siblings
+export const VERTICAL_SPACING = 140; // Increased from 120 to 140 for better vertical spacing
+export const SPOUSE_SPACING = 15; // NEW: Small spacing between husband and wife
 
 type Node = {
   id: string;
@@ -246,7 +247,7 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
     if (node.type === 'couple') {
       const father = node.fatherId ? byId.get(node.fatherId) : undefined;
       const mother = node.motherId ? byId.get(node.motherId) : undefined;
-      const halfGap = 10;
+      const halfGap = SPOUSE_SPACING / 2; // Use the new SPOUSE_SPACING constant for tighter spacing
       if (father) {
         personPositions.set(father.id, { x: center - NODE_WIDTH / 2 - halfGap, y, person: father });
       }
