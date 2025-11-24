@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -9,222 +9,255 @@ import {
   ScrollView,
   Modal,
   Alert,
-  Linking,
   Image,
-  Platform,
   TextInput,
   ActivityIndicator,
-  FlatList,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-const DeviceEventEmitter = require('react-native').DeviceEventEmitter || { addListener: () => ({ remove: () => {} }) };
+import API from '../api';
 
-// Brand colors (user requested #7F1313)
+const DeviceEventEmitter = require('react-native').DeviceEventEmitter || { 
+  addListener: () => ({ remove: () => {} }),
+  emit: () => {}
+};
+
+// Brand colors
 const BG = '#F5E6D0';
 const PRIMARY = '#7F1313';
-const ACCENT = '#7F1313';
 const GOLD = '#FBB03B';
 const MUTED = '#6b7280';
 
-const USER_KEY = 'user'; // preferred place to read logged-in user's walletBalance
-const BALANCE_KEY = '@wallet_balance'; // fallback if app still uses separate balance
-const MARKET_KEY = 'market_products';
-const ORDERS_KEY = '@orders';
-const RATE_VND_PER_COIN = 1000;
+const USER_KEY = 'user';
+const DEFAULT_LOGO = 'https://via.placeholder.com/400x400?text=Shop+Logo';
+const DEFAULT_PRODUCT_IMAGE = 'https://via.placeholder.com/600x600?text=Product';
 
-const DEFAULT_STORE_IMAGE =
-  'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?q=80&w=1200&auto=format&fit=crop';
-const DEFAULT_PRODUCT_IMAGE =
-  'https://images.unsplash.com/photo-1601372112438-0b8d9a0bf8ad?q=80&w=1200&auto=format&fit=crop';
-
-const SAMPLE_STORES = [
-  {
-    id: 1,
-    name: 'Cửa hàng Lễ Tâm',
-    address: '123 Hoàng Quốc Việt, Hà Nội',
-    phone: '0912345678',
-    note: 'Uy tín - giao hàng toàn quốc',
-    image: '',
-    products: [
-      { id: 11, name: 'Bộ lễ cơ bản', price: 150000, description: 'Gói cơ bản: hoa, nến, trái cây', image: '' },
-      { id: 12, name: 'Giấy vàng mã (10 tờ)', price: 50000, description: 'Giấy in đẹp, mềm', image: '' },
-    ],
-  },
-  {
-    id: 2,
-    name: 'Nhà bán Tâm An',
-    address: '45 Trần Phú, HCM',
-    phone: '0987654321',
-    note: 'Đặt trước giảm 10%',
-    image: '',
-    products: [
-      { id: 21, name: 'Bánh dâng cúng (1kg)', price: 120000, description: 'Bánh truyền thống', image: '' },
-      { id: 22, name: 'Đèn dầu', price: 20000, description: 'Đèn dầu nhỏ cho bàn thờ', image: '' },
-    ],
-  },
-];
+const CATEGORIES = ['Tất cả', 'Hương', 'Hoa quả', 'Bánh kẹo', 'Dụng cụ', 'Vàng mã', 'Khác'];
 
 const formatVND = (v) =>
   (typeof v === 'number' ? v : Number(v || 0)).toLocaleString('vi-VN', { style: 'currency', currency: 'VND' });
 
-export default function StoreSelectionScreen({ navigation }) {
-  const [stores] = useState(SAMPLE_STORES);
-  const [marketProducts, setMarketProducts] = useState([]);
+export default function DeXuatNhaBanHangScreen({ onBack }) {
   const [loading, setLoading] = useState(true);
-
   const [user, setUser] = useState(null);
-  const [balance, setBalance] = useState(0);
-
-  const [cart, setCart] = useState([]); // { product, storeName, qty }
-  const [cartVisible, setCartVisible] = useState(false);
-
-  // UI state for posting product
-  const [sellVisible, setSellVisible] = useState(false);
-  const [newProd, setNewProd] = useState({ name: '', price: '', description: '', imageUri: '' });
-  const [posting, setPosting] = useState(false);
-
-  // selected product modal
+  
+  // Data states
+  const [shops, setShops] = useState([]);
+  const [allProducts, setAllProducts] = useState([]);
+  const [myShop, setMyShop] = useState(null);
+  
+  // Filter states
+  const [selectedCategory, setSelectedCategory] = useState('Tất cả');
+  const [selectedShopId, setSelectedShopId] = useState(null);
+  
+  // Modal states
+  const [createShopVisible, setCreateShopVisible] = useState(false);
+  const [createProductVisible, setCreateProductVisible] = useState(false);
+  const [productDetailVisible, setProductDetailVisible] = useState(false);
+  const [shopDetailVisible, setShopDetailVisible] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
+  const [selectedShop, setSelectedShop] = useState(null);
 
-  // toast
-  const [toast, setToast] = useState({ text: '', visible: false });
-  const toastTimer = useRef(null);
+  // Form states
+  const [shopForm, setShopForm] = useState({
+    name: '',
+    description: '',
+    owner: '',
+    phone: '',
+    address: '',
+    logo: '',
+  });
+  
+  const [productForm, setProductForm] = useState({
+    name: '',
+    description: '',
+    price: '',
+    image: '',
+    category: 'Hương',
+    stock: '100',
+  });
 
-  // floating cart animation - removed, no animation
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    (async () => {
-      await loadUserAndMarket();
-      setLoading(false);
-    })();
-
-    const sub = DeviceEventEmitter.addListener('userUpdated', async () => {
-      await loadUserAndMarket();
-    });
-    return () => sub && sub.remove && sub.remove();
+    loadData();
+    
+    const sub = DeviceEventEmitter.addListener('userUpdated', loadData);
+    return () => sub?.remove?.();
   }, []);
 
-  async function loadUserAndMarket() {
+  const loadData = async () => {
+    setLoading(true);
     try {
+      // Load user
       const rawUser = await AsyncStorage.getItem(USER_KEY);
       const u = rawUser ? JSON.parse(rawUser) : null;
       setUser(u);
-      if (u && typeof u.walletBalance !== 'undefined') {
-        setBalance(Number(u.walletBalance || 0));
-      } else {
-        const b = await AsyncStorage.getItem(BALANCE_KEY);
-        setBalance(b ? Number(b) : 0);
+
+      // Load shops
+      try {
+        const shopsData = await API.getShops();
+        console.log('[DeXuatNhaBanHangScreen] Shops data:', shopsData);
+        setShops(Array.isArray(shopsData) ? shopsData : []);
+      } catch (shopErr) {
+        console.warn('[DeXuatNhaBanHangScreen] Failed to load shops', shopErr);
+        setShops([]);
       }
 
-      const rawMarket = await AsyncStorage.getItem(MARKET_KEY);
-      setMarketProducts(rawMarket ? JSON.parse(rawMarket) : []);
-    } catch (e) {
-      console.warn('loadUserAndMarket', e);
-    }
-  }
-
-  const showToast = (text) => {
-    setToast({ text, visible: true });
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast({ text: '', visible: false }), 2200);
-  };
-
-  // No animation for cart, just update state
-  const addToCart = (product, storeName = product.storeName || 'Nhà bán') => {
-    setCart((prev) => {
-      const found = prev.find((i) => i.product.id === product.id);
-      if (found) return prev.map((i) => (i.product.id === product.id ? { ...i, qty: i.qty + 1 } : i));
-      return [...prev, { product, storeName, qty: 1 }];
-    });
-    showToast(`Đã thêm "${product.name}"`);
-  };
-
-  const changeQty = (index, delta) =>
-    setCart((prev) => {
-      const copy = [...prev];
-      copy[index].qty = Math.max(1, copy[index].qty + delta);
-      return copy;
-    });
-
-  const removeFromCart = (index) => setCart((prev) => prev.filter((_, i) => i !== index));
-  const clearCart = () => setCart([]);
-
-  const cartTotalVND = () => cart.reduce((s, it) => s + (it.product.price || 0) * it.qty, 0);
-  const coinsNeeded = () => Math.ceil(cartTotalVND() / RATE_VND_PER_COIN);
-
-  const checkoutWithCoins = async () => {
-    if (!user && !(await AsyncStorage.getItem(BALANCE_KEY))) {
-      Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để thanh toán bằng coin.');
-      return;
-    }
-    if (cart.length === 0) {
-      Alert.alert('Giỏ hàng trống', 'Thêm sản phẩm rồi thử lại.');
-      return;
-    }
-    const need = coinsNeeded();
-    const current = user?.walletBalance ?? Number((await AsyncStorage.getItem(BALANCE_KEY)) || 0);
-    if (current < need) {
-      Alert.alert('Không đủ coin', `Bạn cần ${need} coin, hiện có ${current} coin.`);
-      return;
-    }
-
-    try {
-      // deduct from user object if exists, else from BALANCE_KEY
-      if (user) {
-        const updated = { ...user, walletBalance: Number(user.walletBalance || 0) - need };
-        await AsyncStorage.setItem(USER_KEY, JSON.stringify(updated));
-        setUser(updated);
-        setBalance(updated.walletBalance);
-      } else {
-        const newBal = Number((await AsyncStorage.getItem(BALANCE_KEY)) || 0) - need;
-        await AsyncStorage.setItem(BALANCE_KEY, String(newBal));
-        setBalance(newBal);
+      // Load all products
+      try {
+        const productsData = await API.getProducts();
+        console.log('[DeXuatNhaBanHangScreen] Products data:', productsData);
+        setAllProducts(Array.isArray(productsData) ? productsData : []);
+      } catch (prodErr) {
+        console.warn('[DeXuatNhaBanHangScreen] Failed to load products', prodErr);
+        setAllProducts([]);
       }
 
-      // save order
-      const raw = await AsyncStorage.getItem(ORDERS_KEY);
-      const orders = raw ? JSON.parse(raw) : [];
-      const order = { id: `ord_${Date.now()}`, createdAt: new Date().toISOString(), totalVND: cartTotalVND(), coinsUsed: need, items: cart };
-      orders.unshift(order);
-      await AsyncStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-
-      clearCart();
-      setCartVisible(false);
-      DeviceEventEmitter.emit && DeviceEventEmitter.emit('userUpdated');
-      showToast(`Đã thanh toán ${formatVND(order.totalVND)} bằng ${order.coinsUsed} coin`);
+      // Load my shop if logged in
+      if (u) {
+        try {
+          const myShopData = await API.getMyShop();
+          console.log('[DeXuatNhaBanHangScreen] My shop data:', myShopData);
+          setMyShop(myShopData);
+          
+          // Pre-fill shop form with user data
+          if (!myShopData && u.name) {
+            setShopForm(prev => ({ ...prev, owner: u.name }));
+          }
+        } catch (err) {
+          console.log('[DeXuatNhaBanHangScreen] User has no shop yet');
+        }
+      }
     } catch (err) {
-      console.warn('checkout error', err);
-      Alert.alert('Lỗi', 'Thanh toán thất bại. Vui lòng thử lại.');
+      console.warn('[DeXuatNhaBanHangScreen] Load error', err);
+      // Don't show alert, just log error
+    } finally {
+      setLoading(false);
     }
   };
 
-  const postProduct = async () => {
-    if (!newProd.name.trim() || !newProd.price) {
+  const filteredProducts = () => {
+    let filtered = allProducts;
+    
+    if (selectedShopId) {
+      filtered = filtered.filter(p => p.shopId === selectedShopId);
+    }
+    
+    if (selectedCategory !== 'Tất cả') {
+      filtered = filtered.filter(p => p.category === selectedCategory);
+    }
+    
+    return filtered.filter(p => p.isAvailable);
+  };
+
+  const handleCreateShop = async () => {
+    if (!user) {
+      Alert.alert('Cần đăng nhập', 'Vui lòng đăng nhập để tạo shop.');
+      return;
+    }
+
+    if (!shopForm.name.trim() || !shopForm.phone.trim()) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên shop và số điện thoại.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const newShop = await API.createShop({
+        name: shopForm.name.trim(),
+        description: shopForm.description.trim(),
+        owner: shopForm.owner.trim() || user.name,
+        phone: shopForm.phone.trim(),
+        address: shopForm.address.trim(),
+        logo: shopForm.logo.trim() || DEFAULT_LOGO,
+      });
+
+      setMyShop(newShop);
+      setCreateShopVisible(false);
+      setShopForm({ name: '', description: '', owner: '', phone: '', address: '', logo: '' });
+      
+      Alert.alert(
+        'Shop đã được tạo!', 
+        'Shop của bạn đang chờ admin duyệt. Bạn có thể bắt đầu thêm sản phẩm.',
+        [{ text: 'OK', onPress: () => loadData() }]
+      );
+    } catch (err) {
+      console.warn('[DeXuatNhaBanHangScreen] Create shop error', err);
+      Alert.alert('Lỗi', err.response?.data?.message || 'Không thể tạo shop. Vui lòng thử lại.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateProduct = async () => {
+    if (!myShop) {
+      Alert.alert('Chưa có shop', 'Bạn cần tạo shop trước khi đăng sản phẩm.');
+      return;
+    }
+
+    if (!productForm.name.trim() || !productForm.price) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên và giá sản phẩm.');
       return;
     }
-    setPosting(true);
+
+    setSubmitting(true);
     try {
-      const product = {
-        id: Math.floor(Math.random() * 1e9),
-        name: newProd.name.trim(),
-        price: Number(newProd.price),
-        description: newProd.description.trim(),
-        image: newProd.imageUri || DEFAULT_PRODUCT_IMAGE,
-        storeName: user?.name || 'My Store',
-      };
-      const updatedProducts = [...marketProducts, product];
-      await AsyncStorage.setItem(MARKET_KEY, JSON.stringify(updatedProducts));
-      setMarketProducts(updatedProducts);
-      setPosting(false);
-      setSellVisible(false);
-      setNewProd({ name: '', price: '', description: '', imageUri: '' });
-      showToast('Đăng bán thành công!');
+      // Convert coin to VND (multiply by 1000 for DB storage)
+      const priceInVND = Math.ceil(Number(productForm.price) * 1000);
+      
+      await API.createProduct({
+        name: productForm.name.trim(),
+        description: productForm.description.trim(),
+        price: priceInVND,
+        image: productForm.image.trim() || DEFAULT_PRODUCT_IMAGE,
+        category: productForm.category,
+        stock: Number(productForm.stock) || 100,
+        isAvailable: true,
+      });
+
+      setCreateProductVisible(false);
+      setProductForm({
+        name: '',
+        description: '',
+        price: '',
+        image: '',
+        category: 'Hương',
+        stock: '100',
+      });
+
+      Alert.alert('Thành công!', 'Sản phẩm đã được đăng.', [
+        { text: 'OK', onPress: () => loadData() }
+      ]);
     } catch (err) {
-      console.warn('post error', err);
-      Alert.alert('Lỗi', 'Đăng bán thất bại.');
-      setPosting(false);
+      console.warn('[DeXuatNhaBanHangScreen] Create product error', err);
+      Alert.alert('Lỗi', err.response?.data?.message || 'Không thể đăng sản phẩm. Vui lòng thử lại.');
+    } finally {
+      setSubmitting(false);
     }
+  };
+
+  const viewShopDetail = async (shop) => {
+    try {
+      // Load products for this shop
+      const productsData = await API.getProducts(shop.id);
+      setAllProducts(Array.isArray(productsData) ? productsData : []);
+      
+      // Set selected shop and reset category filter
+      setSelectedShopId(shop.id);
+      setSelectedCategory('Tất cả');
+      
+      // Also load shop detail for modal if needed
+      const shopDetail = await API.getShopById(shop.id);
+      setSelectedShop(shopDetail);
+    } catch (err) {
+      console.warn('[DeXuatNhaBanHangScreen] Load shop detail error', err);
+      Alert.alert('Lỗi', 'Không thể tải thông tin shop.');
+    }
+  };
+
+  const viewProductDetail = (product) => {
+    setSelectedProduct(product);
+    setProductDetailVisible(true);
   };
 
   if (loading) {
@@ -233,6 +266,7 @@ export default function StoreSelectionScreen({ navigation }) {
         <StatusBar barStyle="dark-content" backgroundColor={BG} />
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
           <ActivityIndicator size="large" color={PRIMARY} />
+          <Text style={{ color: MUTED, marginTop: 12 }}>Đang tải danh sách shop...</Text>
         </View>
       </SafeAreaView>
     );
@@ -243,289 +277,570 @@ export default function StoreSelectionScreen({ navigation }) {
       <StatusBar barStyle="dark-content" backgroundColor={BG} />
 
       {/* Header */}
-      <View style={styles.headerRow}>
-        <Text style={styles.title}>Đề xuất nhà bán hàng</Text>
+      <View style={styles.header}>
+        <TouchableOpacity onPress={onBack} style={styles.backButton}>
+          <Text style={styles.backIcon}>‹</Text>
+        </TouchableOpacity>
+        <Text style={styles.title}>Nhà bán hàng</Text>
         <View style={styles.headerRight}>
-          <Text style={styles.balanceLabel}>Số dư ví</Text>
-          <View style={styles.balanceBox}>
-            <Text style={styles.balanceText}>
-              {(user?.walletBalance ?? balance).toLocaleString()} coin
-            </Text>
-          </View>
-          <TouchableOpacity style={styles.sellBtn} onPress={() => setSellVisible(true)}>
-            <Text style={styles.sellBtnText}>Bán hàng</Text>
-          </TouchableOpacity>
+          {myShop ? (
+            <TouchableOpacity 
+              style={styles.addBtn} 
+              onPress={() => setCreateProductVisible(true)}
+            >
+              <Text style={styles.addBtnText}>+ Sản phẩm</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity 
+              style={styles.addBtn} 
+              onPress={() => setCreateShopVisible(true)}
+            >
+              <Text style={styles.addBtnText}>+ Tạo shop</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
-        {/* Stores Section */}
-        <Text style={styles.subtitle}>Các cửa hàng gợi ý</Text>
-        <FlatList
-          data={stores}
-          keyExtractor={(item) => item.id.toString()}
-          numColumns={2}
-          renderItem={({ item: store }) => (
-            <TouchableOpacity
-              style={styles.card}
-              onPress={() => {
-                // Navigate to store detail or show products
-                setSelectedProduct(store.products[0]); // Example
-              }}
-            >
-              <Image source={{ uri: store.image || DEFAULT_STORE_IMAGE }} style={styles.cardImage} />
-              <View style={styles.cardBody}>
-                <Text style={styles.cardTitle}>{store.name}</Text>
-                <Text style={styles.cardMeta}>{store.address}</Text>
-                <Text style={styles.cardMeta}>{store.note}</Text>
-                <View style={styles.cardRow}>
-                  <Text style={styles.cardPrice}>{formatVND(store.products[0]?.price || 0)}</Text>
-                  <TouchableOpacity style={[styles.addBtn, { backgroundColor: PRIMARY }]}>
-                    <Text style={styles.addBtnText}>Xem</Text>
-                  </TouchableOpacity>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 24 }}>
+        {/* My Shop Status */}
+        {user && (
+          <View style={styles.myShopCard}>
+            {myShop ? (
+              <>
+                <Text style={styles.myShopTitle}>Shop của bạn</Text>
+                <View style={styles.shopRow}>
+                  <Image source={{ uri: myShop.logo || DEFAULT_LOGO }} style={styles.myShopLogo} />
+                  <View style={{ flex: 1, marginLeft: 12 }}>
+                    <Text style={styles.myShopName}>{myShop.name}</Text>
+                    <Text style={styles.myShopStatus}>
+                      {myShop.status === 'approved' ? '✓ Đã duyệt' : '⏳ Chờ duyệt'}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-            </TouchableOpacity>
-          )}
-          contentContainerStyle={styles.grid}
-        />
+              </>
+            ) : (
+              <>
+                <Text style={styles.myShopTitle}>Bạn chưa có shop</Text>
+                <Text style={styles.myShopDesc}>Tạo shop để bắt đầu bán hàng</Text>
+                <TouchableOpacity 
+                  style={[styles.primaryBtn, { marginTop: 12 }]} 
+                  onPress={() => setCreateShopVisible(true)}
+                >
+                  <Text style={styles.primaryBtnText}>Tạo shop ngay</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        )}
 
-        {/* Market Products Section */}
-        <Text style={styles.sectionHeading}>Sản phẩm thị trường</Text>
-        <FlatList
-          data={marketProducts}
-          keyExtractor={(item) => item.id.toString()}
-          numColumns={2}
-          renderItem={({ item: product }) => (
-            <TouchableOpacity
-              style={styles.card}
-              onPress={() => setSelectedProduct(product)}
-            >
-              <Image source={{ uri: product.image || DEFAULT_PRODUCT_IMAGE }} style={styles.cardImage} />
-              <View style={styles.cardBody}>
-                <Text style={styles.cardTitle}>{product.name}</Text>
-                <Text style={styles.cardMeta}>{product.storeName}</Text>
-                <Text style={styles.productDescText} numberOfLines={2}>{product.description}</Text>
-                <View style={styles.cardRow}>
-                  <Text style={styles.cardPrice}>{formatVND(product.price)}</Text>
-                  <TouchableOpacity style={[styles.addBtn, { backgroundColor: PRIMARY }]} onPress={() => addToCart(product)}>
-                    <Text style={styles.addBtnText}>Thêm</Text>
-                  </TouchableOpacity>
-                </View>
+        {/* Shops List */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Các cửa hàng ({shops.length})</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            {shops.map(shop => {
+              const rating = shop.rating ? Number(shop.rating) : 5.0;
+              return (
+                <TouchableOpacity
+                  key={shop.id}
+                  style={styles.shopCard}
+                  onPress={() => viewShopDetail(shop)}
+                >
+                  <Image source={{ uri: shop.logo || DEFAULT_LOGO }} style={styles.shopLogo} />
+                  <View style={styles.shopInfo}>
+                    <Text style={styles.shopName} numberOfLines={1}>{shop.name || 'Shop'}</Text>
+                    <Text style={styles.shopOwner} numberOfLines={1}>{shop.owner || ''}</Text>
+                    <View style={styles.ratingRow}>
+                      <Text style={styles.ratingText}>⭐ {rating.toFixed(1)}</Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        {/* Products Grid - Only show when a shop is selected */}
+        {selectedShopId && (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sectionTitle}>
+                  Sản phẩm của {shops.find(s => s.id === selectedShopId)?.name || 'shop'}
+                </Text>
+                <TouchableOpacity onPress={() => setShopDetailVisible(true)} style={{ marginTop: 4 }}>
+                  <Text style={{ color: PRIMARY, fontSize: 12, fontWeight: '600' }}>📍 Xem thông tin shop</Text>
+                </TouchableOpacity>
               </View>
-            </TouchableOpacity>
-          )}
-          contentContainerStyle={styles.grid}
-        />
+              <TouchableOpacity onPress={() => {
+                setSelectedShopId(null);
+                setSelectedCategory('Tất cả');
+              }}>
+                <Text style={styles.clearFilter}>✕ Đóng</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Category Filter for selected shop */}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoryScroll}>
+              {CATEGORIES.map(cat => (
+                <TouchableOpacity
+                  key={cat}
+                  style={[
+                    styles.categoryChip,
+                    selectedCategory === cat && styles.categoryChipActive
+                  ]}
+                  onPress={() => setSelectedCategory(cat)}
+                >
+                  <Text style={[
+                    styles.categoryChipText,
+                    selectedCategory === cat && styles.categoryChipTextActive
+                  ]}>
+                    {cat}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <View style={styles.productsGrid}>
+              {filteredProducts().map(product => (
+                <TouchableOpacity
+                  key={product.id}
+                  style={styles.productCard}
+                  onPress={() => viewProductDetail(product)}
+                >
+                  <Image 
+                    source={{ uri: product.image || DEFAULT_PRODUCT_IMAGE }} 
+                    style={styles.productImage} 
+                  />
+                  <View style={styles.productInfo}>
+                    <Text style={styles.productCategory}>{product.category}</Text>
+                    <Text style={styles.productName} numberOfLines={2}>{product.name}</Text>
+                    <Text style={styles.productPrice}>💰 {Math.ceil(product.price / 1000)} coin</Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {filteredProducts().length === 0 && (
+              <View style={{ padding: 32, alignItems: 'center' }}>
+                <Text style={{ color: MUTED }}>Không có sản phẩm nào</Text>
+              </View>
+            )}
+          </View>
+        )}
       </ScrollView>
 
-      {/* Floating Cart Button */}
-      <TouchableOpacity
-        style={styles.floatingCart}
-        onPress={() => setCartVisible(true)}
-      >
-        <View style={styles.cartButton}>
-          <Text style={styles.cartText}>🛒</Text>
-          {cart.length > 0 && <Text style={styles.cartSub}>{cart.length}</Text>}
-        </View>
-      </TouchableOpacity>
-
-      {/* Product Detail Modal */}
-      {selectedProduct && (
-        <Modal visible={!!selectedProduct} animationType="slide" onRequestClose={() => setSelectedProduct(null)}>
-          <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
-            <View style={styles.modalHeader}>
-              <TouchableOpacity onPress={() => setSelectedProduct(null)}><Text style={styles.backText}>Đóng</Text></TouchableOpacity>
-              <Text style={styles.modalTitle}>Chi tiết sản phẩm</Text>
-              <View style={{ width: 44 }} />
-            </View>
-            <ScrollView contentContainerStyle={{ padding: 16 }}>
-              <Image source={{ uri: selectedProduct.image || DEFAULT_PRODUCT_IMAGE }} style={styles.detailImage} />
-              <Text style={styles.sectionTitle}>{selectedProduct.name}</Text>
-              <Text style={styles.cardMeta}>{selectedProduct.storeName}</Text>
-              <Text style={styles.productDescText}>{selectedProduct.description}</Text>
-              <Text style={styles.sectionPrice}>{formatVND(selectedProduct.price)}</Text>
-              <TouchableOpacity style={[styles.addBtn, { backgroundColor: PRIMARY, alignSelf: 'center', marginTop: 16 }]} onPress={() => {
-                addToCart(selectedProduct);
-                setSelectedProduct(null);
-              }}>
-                <Text style={styles.addBtnText}>Thêm vào giỏ</Text>
-              </TouchableOpacity>
-            </ScrollView>
-          </SafeAreaView>
-        </Modal>
-      )}
-
-      {/* Sell Modal */}
-      <Modal visible={sellVisible} animationType="slide" onRequestClose={() => setSellVisible(false)}>
+      {/* Create Shop Modal */}
+      <Modal visible={createShopVisible} animationType="slide" onRequestClose={() => setCreateShopVisible(false)}>
         <SafeAreaView style={{ flex: 1, backgroundColor: BG }}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => setSellVisible(false)}><Text style={styles.backText}>Hủy</Text></TouchableOpacity>
+            <TouchableOpacity onPress={() => setCreateShopVisible(false)}>
+              <Text style={styles.cancelText}>Hủy</Text>
+            </TouchableOpacity>
+            <Text style={styles.modalTitle}>Tạo shop mới</Text>
+            <View style={{ width: 44 }} />
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16 }}>
+            <Text style={styles.formLabel}>Tên shop *</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ví dụ: Shop Đồ Cúng Phật Quang"
+              value={shopForm.name}
+              onChangeText={(v) => setShopForm({ ...shopForm, name: v })}
+            />
+
+            <Text style={styles.formLabel}>Mô tả</Text>
+            <TextInput
+              style={[styles.input, { height: 80, textAlignVertical: 'top' }]}
+              placeholder="Mô tả về shop của bạn..."
+              value={shopForm.description}
+              onChangeText={(v) => setShopForm({ ...shopForm, description: v })}
+              multiline
+            />
+
+            <Text style={styles.formLabel}>Chủ shop</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Tên chủ shop"
+              value={shopForm.owner}
+              onChangeText={(v) => setShopForm({ ...shopForm, owner: v })}
+            />
+
+            <Text style={styles.formLabel}>Số điện thoại *</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ví dụ: 0901234567"
+              value={shopForm.phone}
+              onChangeText={(v) => setShopForm({ ...shopForm, phone: v })}
+              keyboardType="phone-pad"
+            />
+
+            <Text style={styles.formLabel}>Địa chỉ</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Địa chỉ shop"
+              value={shopForm.address}
+              onChangeText={(v) => setShopForm({ ...shopForm, address: v })}
+            />
+
+            <Text style={styles.formLabel}>Logo (URL)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="https://..."
+              value={shopForm.logo}
+              onChangeText={(v) => setShopForm({ ...shopForm, logo: v })}
+            />
+
+            <TouchableOpacity 
+              style={[styles.primaryBtn, { marginTop: 24 }]} 
+              onPress={handleCreateShop}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.primaryBtnText}>Tạo shop</Text>
+              )}
+            </TouchableOpacity>
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Create Product Modal */}
+      <Modal visible={createProductVisible} animationType="slide" onRequestClose={() => setCreateProductVisible(false)}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: BG }}>
+          <View style={styles.modalHeader}>
+            <TouchableOpacity onPress={() => setCreateProductVisible(false)}>
+              <Text style={styles.cancelText}>Hủy</Text>
+            </TouchableOpacity>
             <Text style={styles.modalTitle}>Đăng sản phẩm mới</Text>
             <View style={{ width: 44 }} />
           </View>
+
           <ScrollView contentContainerStyle={{ padding: 16 }}>
-            <Text style={styles.sectionTitle}>Thông tin sản phẩm</Text>
-            <Text style={styles.formLabel}>Tên sản phẩm</Text>
+            <Text style={styles.formLabel}>Tên sản phẩm *</Text>
             <TextInput
               style={styles.input}
-              placeholder="Ví dụ: Bánh chưng"
-              value={newProd.name}
-              onChangeText={(v) => setNewProd({ ...newProd, name: v })}
+              placeholder="Ví dụ: Hương trầm cao cấp"
+              value={productForm.name}
+              onChangeText={(v) => setProductForm({ ...productForm, name: v })}
             />
-            <Text style={styles.formLabel}>Giá (VND)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Ví dụ: 50000"
-              value={newProd.price}
-              onChangeText={(v) => setNewProd({ ...newProd, price: v })}
-              keyboardType="numeric"
-            />
+
             <Text style={styles.formLabel}>Mô tả</Text>
             <TextInput
               style={[styles.input, { height: 80, textAlignVertical: 'top' }]}
               placeholder="Mô tả chi tiết sản phẩm..."
-              value={newProd.description}
-              onChangeText={(v) => setNewProd({ ...newProd, description: v })}
+              value={productForm.description}
+              onChangeText={(v) => setProductForm({ ...productForm, description: v })}
               multiline
             />
-            <Text style={styles.formLabel}>Ảnh sản phẩm</Text>
-            <TouchableOpacity style={styles.pickBtn} onPress={() => {
-              // Implement image picker here
-              Alert.alert('Chọn ảnh', 'Tính năng chọn ảnh sẽ được thêm sau.');
-            }}>
-              <Text style={{ color: '#fff', fontWeight: '600' }}>Chọn ảnh</Text>
+
+            <Text style={styles.formLabel}>Giá (coin) *</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ví dụ: 150 coin"
+              value={productForm.price}
+              onChangeText={(v) => setProductForm({ ...productForm, price: v })}
+              keyboardType="numeric"
+            />
+            {productForm.price && (
+              <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 4 }}>
+                Sẽ lưu: {Math.ceil(Number(productForm.price) * 1000)} VND
+              </Text>
+            )}
+
+            <Text style={styles.formLabel}>Danh mục</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8, marginBottom: 8 }}>
+              {CATEGORIES.filter(c => c !== 'Tất cả').map(cat => (
+                <TouchableOpacity
+                  key={cat}
+                  style={[
+                    styles.categoryChip,
+                    productForm.category === cat && styles.categoryChipActive
+                  ]}
+                  onPress={() => setProductForm({ ...productForm, category: cat })}
+                >
+                  <Text style={[
+                    styles.categoryChipText,
+                    productForm.category === cat && styles.categoryChipTextActive
+                  ]}>
+                    {cat}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <Text style={styles.formLabel}>Số lượng tồn kho</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ví dụ: 100"
+              value={productForm.stock}
+              onChangeText={(v) => setProductForm({ ...productForm, stock: v })}
+              keyboardType="numeric"
+            />
+
+            <Text style={styles.formLabel}>Ảnh sản phẩm (URL)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="https://..."
+              value={productForm.image}
+              onChangeText={(v) => setProductForm({ ...productForm, image: v })}
+            />
+
+            <TouchableOpacity 
+              style={[styles.primaryBtn, { marginTop: 24 }]} 
+              onPress={handleCreateProduct}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.primaryBtnText}>Đăng sản phẩm</Text>
+              )}
             </TouchableOpacity>
-            <Text style={styles.cardMeta}>{newProd.imageUri ? 'Đã chọn' : 'Chưa chọn ảnh'}</Text>
-            <View style={{ marginTop: 24, flexDirection: 'row', justifyContent: 'space-around' }}>
-              <TouchableOpacity style={[styles.postBtn, { backgroundColor: '#6b7280' }]} onPress={() => setSellVisible(false)}>
-                <Text style={{ color: '#fff', fontWeight: '700' }}>Hủy</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.postBtn, { backgroundColor: PRIMARY }]} onPress={postProduct} disabled={posting}>
-                {posting ? <ActivityIndicator color="#fff" /> : <Text style={{ color: '#fff', fontWeight: '700' }}>Đăng bán</Text>}
-              </TouchableOpacity>
-            </View>
           </ScrollView>
         </SafeAreaView>
       </Modal>
 
-      {/* Cart modal */}
-      <Modal visible={cartVisible} animationType="slide" onRequestClose={() => setCartVisible(false)}>
+      {/* Shop Detail Modal */}
+      <Modal visible={shopDetailVisible} animationType="slide" onRequestClose={() => setShopDetailVisible(false)}>
         <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => setCartVisible(false)}><Text style={styles.backText}>Đóng</Text></TouchableOpacity>
-            <Text style={styles.modalTitle}>Giỏ hàng</Text>
+            <TouchableOpacity onPress={() => {
+              setShopDetailVisible(false);
+              setSelectedShopId(null);
+            }}>
+              <Text style={styles.cancelText}>Đóng</Text>
+            </TouchableOpacity>
+            <Text style={styles.modalTitle}>Chi tiết shop</Text>
             <View style={{ width: 44 }} />
           </View>
 
-          <ScrollView contentContainerStyle={{ padding: 16 }}>
-            {cart.length === 0 ? (
-              <View style={{ padding: 20, alignItems: 'center' }}>
-                <Text>Giỏ hàng trống</Text>
+          {selectedShop && (
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              <Image source={{ uri: selectedShop.logo || DEFAULT_LOGO }} style={styles.detailLogo} />
+              <Text style={styles.detailName}>{selectedShop.name || 'Shop'}</Text>
+              <Text style={styles.detailOwner}>Chủ shop: {selectedShop.owner || 'N/A'}</Text>
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>📞</Text>
+                <Text style={styles.detailValue}>{selectedShop.phone || 'N/A'}</Text>
               </View>
-            ) : (
-              cart.map((it, idx) => (
-                <View key={`${it.product.id}-${idx}`} style={styles.productRow}>
-                  <Image source={{ uri: it.product.image || DEFAULT_PRODUCT_IMAGE }} style={styles.rowImage} />
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <Text style={styles.productName}>{it.product.name}</Text>
-                    <Text style={styles.cardMeta}>{it.storeName}</Text>
-                    <Text style={styles.productPrice}>{formatVND(it.product.price)}</Text>
-                  </View>
-
-                  <View style={{ alignItems: 'center' }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                      <TouchableOpacity onPress={() => changeQty(idx, -1)} style={styles.qtyBtn}><Text>-</Text></TouchableOpacity>
-                      <Text style={{ marginHorizontal: 8 }}>{it.qty}</Text>
-                      <TouchableOpacity onPress={() => changeQty(idx, 1)} style={styles.qtyBtn}><Text>+</Text></TouchableOpacity>
-                    </View>
-                    <TouchableOpacity onPress={() => removeFromCart(idx)} style={{ marginTop: 8 }}><Text style={{ color: PRIMARY }}>Xóa</Text></TouchableOpacity>
-                  </View>
-                </View>
-              ))
-            )}
-
-            <View style={{ marginTop: 16 }}>
-              <Text style={{ fontWeight: '700' }}>Tổng: {formatVND(cartTotalVND())}  •  Cần: {coinsNeeded()} coin</Text>
-              <Text style={{ color: MUTED, marginTop: 6 }}>Số dư ví: {(user?.walletBalance ?? balance).toLocaleString()} coin</Text>
-
-              <View style={{ marginTop: 12, flexDirection: 'row', justifyContent: 'space-between' }}>
-                <TouchableOpacity style={styles.cancelBtn} onPress={() => { clearCart(); showToast('Giỏ hàng đã làm trống'); }}>
-                  <Text style={{ color: '#111', fontWeight: '700' }}>Xóa tất cả</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity style={[styles.checkoutBtn, { backgroundColor: PRIMARY }]} onPress={checkoutWithCoins}>
-                  <Text style={styles.checkoutBtnText}>Thanh toán bằng coin</Text>
-                </TouchableOpacity>
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>📍</Text>
+                <Text style={styles.detailValue}>{selectedShop.address || 'N/A'}</Text>
               </View>
-            </View>
-          </ScrollView>
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>⭐</Text>
+                <Text style={styles.detailValue}>
+                  Đánh giá: {selectedShop.rating ? Number(selectedShop.rating).toFixed(1) : '5.0'}/5.0
+                </Text>
+              </View>
+              <Text style={styles.detailDesc}>{selectedShop.description || ''}</Text>
+
+              <TouchableOpacity 
+                style={[styles.primaryBtn, { marginTop: 24 }]}
+                onPress={() => {
+                  setShopDetailVisible(false);
+                  // selectedShopId is already set, products will be filtered
+                }}
+              >
+                <Text style={styles.primaryBtnText}>Xem sản phẩm của shop</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          )}
         </SafeAreaView>
       </Modal>
 
-      {/* Toast */}
-      {toast.visible && (
-        <View style={styles.toast}>
-          <Text style={{ color: '#fff', fontWeight: '700' }}>{toast.text}</Text>
-        </View>
-      )}
+      {/* Product Detail Modal */}
+      <Modal visible={productDetailVisible} animationType="slide" onRequestClose={() => setProductDetailVisible(false)}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
+          <View style={styles.modalHeader}>
+            <TouchableOpacity onPress={() => setProductDetailVisible(false)}>
+              <Text style={styles.cancelText}>Đóng</Text>
+            </TouchableOpacity>
+            <Text style={styles.modalTitle}>Chi tiết sản phẩm</Text>
+            <View style={{ width: 44 }} />
+          </View>
+
+          {selectedProduct && (
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              <Image 
+                source={{ uri: selectedProduct.image || DEFAULT_PRODUCT_IMAGE }} 
+                style={styles.detailProductImage} 
+              />
+              <Text style={styles.productDetailCategory}>{selectedProduct.category}</Text>
+              <Text style={styles.detailName}>{selectedProduct.name}</Text>
+              <Text style={styles.detailPrice}>💰 {Math.ceil(selectedProduct.price / 1000)} coin</Text>
+              <Text style={styles.detailDesc}>{selectedProduct.description}</Text>
+              
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>Kho:</Text>
+                <Text style={styles.detailValue}>{selectedProduct.stock} sản phẩm</Text>
+              </View>
+
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>Shop:</Text>
+                <Text style={styles.detailValue}>
+                  {shops.find(s => s.id === selectedProduct.shopId)?.name || 'N/A'}
+                </Text>
+              </View>
+
+              <TouchableOpacity 
+                style={[styles.primaryBtn, { marginTop: 24 }]}
+                onPress={() => {
+                  const shop = shops.find(s => s.id === selectedProduct.shopId);
+                  if (shop) {
+                    Alert.alert(
+                      'Liên hệ shop', 
+                      `${shop.name}\nSĐT: ${shop.phone}\nĐịa chỉ: ${shop.address}`,
+                      [
+                        { text: 'Đóng', style: 'cancel' },
+                        { text: 'Gọi điện', onPress: () => {} }
+                      ]
+                    );
+                  }
+                }}
+              >
+                <Text style={styles.primaryBtnText}>Liên hệ mua hàng</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          )}
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: BG },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, paddingHorizontal: 16 },
-  title: { fontSize: 22, fontWeight: '800', color: PRIMARY },
-  subtitle: { color: MUTED, marginBottom: 12, paddingHorizontal: 16 },
-  headerRight: { alignItems: 'flex-end' },
-  balanceLabel: { color: MUTED, fontSize: 12 },
-  balanceBox: { marginTop: 6, backgroundColor: '#fff', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: '#f3e9e9' },
-  balanceText: { color: PRIMARY, fontWeight: '800' },
-  sellBtn: { marginTop: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: PRIMARY },
-  sellBtnText: { color: '#fff', fontWeight: '700' },
+  header: {
+    height: 56,
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e6e6e6',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    justifyContent: 'space-between',
+  },
+  backButton: { width: 40, height: 40, justifyContent: 'center' },
+  backIcon: { fontSize: 28, color: PRIMARY, fontWeight: '300' },
+  title: { fontSize: 18, fontWeight: '700', color: '#0f172a', flex: 1, marginLeft: 8 },
+  headerRight: { flexDirection: 'row', alignItems: 'center' },
+  addBtn: { backgroundColor: PRIMARY, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
+  addBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
 
-  sectionHeading: { marginTop: 8, marginBottom: 10, fontWeight: '800', color: '#0f172a', paddingHorizontal: 16 },
-  grid: { paddingHorizontal: 4 },
-  card: { width: '48%', backgroundColor: '#fff', borderRadius: 12, marginBottom: 12, overflow: 'hidden', borderWidth: 1, borderColor: '#f5e7e7', marginRight: '4%' },
-  cardImage: { width: '100%', height: 120, backgroundColor: '#eee' },
-  cardBody: { padding: 10 },
-  cardTitle: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
-  cardMeta: { fontSize: 12, color: MUTED, marginTop: 4 },
-  cardRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 },
-  cardPrice: { color: GOLD, fontWeight: '800' },
-  addBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-  addBtnText: { color: '#fff', fontWeight: '700' },
+  myShopCard: {
+    backgroundColor: '#fff',
+    margin: 16,
+    padding: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#f3e9e9',
+  },
+  myShopTitle: { fontSize: 16, fontWeight: '700', color: '#0f172a', marginBottom: 12 },
+  myShopDesc: { color: MUTED, marginBottom: 8 },
+  shopRow: { flexDirection: 'row', alignItems: 'center' },
+  myShopLogo: { width: 56, height: 56, borderRadius: 28, backgroundColor: '#eee' },
+  myShopName: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
+  myShopStatus: { fontSize: 13, color: MUTED, marginTop: 4 },
 
-  floatingCart: { position: 'absolute', right: 16, bottom: 28 },
-  cartButton: { backgroundColor: PRIMARY, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 28, alignItems: 'center', shadowColor: '#000', shadowOpacity: 0.12, shadowOffset: { width: 0, height: 6 }, shadowRadius: 8, elevation: 6, flexDirection: 'row' },
-  cartText: { color: '#fff', fontWeight: '800' },
-  cartSub: { color: '#fff', fontSize: 12, marginLeft: 4 },
+  section: { marginTop: 8, paddingHorizontal: 16 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  sectionTitle: { fontSize: 16, fontWeight: '700', color: '#0f172a', marginBottom: 12 },
+  clearFilter: { color: PRIMARY, fontSize: 13, fontWeight: '600' },
 
-  modalHeader: { height: 60, borderBottomWidth: 1, borderBottomColor: '#eee', paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  backText: { color: PRIMARY, fontWeight: '700' },
-  modalTitle: { fontSize: 16, fontWeight: '800', color: '#0f172a' },
-  detailImage: { width: '100%', height: 240, borderRadius: 12, backgroundColor: '#eee', marginBottom: 12 },
+  categoryScroll: { marginBottom: 12 },
+  categoryChip: {
+    backgroundColor: '#fff',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    marginRight: 8,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
+  categoryChipActive: { backgroundColor: PRIMARY, borderColor: PRIMARY },
+  categoryChipText: { color: '#374151', fontWeight: '600', fontSize: 13 },
+  categoryChipTextActive: { color: '#fff' },
 
-  sectionTitle: { fontSize: 18, fontWeight: '800', color: '#0f172a', marginTop: 6 },
-  productDescText: { color: '#374151', marginTop: 8 },
-  sectionPrice: { color: GOLD, fontWeight: '900', marginTop: 12, fontSize: 16 },
+  shopCard: {
+    width: 160,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    marginRight: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#f3e9e9',
+    overflow: 'hidden',
+  },
+  shopLogo: { width: '100%', height: 120, backgroundColor: '#eee' },
+  shopInfo: { padding: 12 },
+  shopName: { fontSize: 14, fontWeight: '700', color: '#0f172a' },
+  shopOwner: { fontSize: 12, color: MUTED, marginTop: 4 },
+  ratingRow: { marginTop: 6 },
+  ratingText: { fontSize: 13, color: GOLD, fontWeight: '600' },
 
-  formLabel: { marginTop: 12, color: '#374151', fontWeight: '700' },
-  input: { marginTop: 8, borderWidth: 1, borderColor: '#ececec', borderRadius: 10, padding: 10, backgroundColor: '#fff' },
-  pickBtn: { marginTop: 8, padding: 10, backgroundColor: PRIMARY, borderRadius: 8, alignItems: 'center' },
-  postBtn: { backgroundColor: PRIMARY, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 8 },
+  productsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  productCard: {
+    width: '48%',
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#f3e9e9',
+    overflow: 'hidden',
+  },
+  productImage: { width: '100%', height: 140, backgroundColor: '#eee' },
+  productInfo: { padding: 10 },
+  productCategory: { fontSize: 11, color: PRIMARY, fontWeight: '600', textTransform: 'uppercase' },
+  productName: { fontSize: 13, fontWeight: '700', color: '#0f172a', marginTop: 6, minHeight: 36 },
+  productPrice: { fontSize: 14, color: GOLD, fontWeight: '800', marginTop: 6 },
+  productShop: { fontSize: 11, color: MUTED, marginTop: 4 },
 
-  productRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, backgroundColor: '#fff', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#f3f3f3' },
-  rowImage: { width: 56, height: 56, borderRadius: 8, backgroundColor: '#eee' },
-  productName: { fontWeight: '800' },
-  productPrice: { color: GOLD, fontWeight: '800', marginTop: 6 },
-  qtyBtn: { width: 30, height: 30, borderRadius: 6, backgroundColor: '#f3f4f6', justifyContent: 'center', alignItems: 'center' },
+  modalHeader: {
+    height: 56,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cancelText: { color: PRIMARY, fontWeight: '700' },
+  modalTitle: { fontSize: 16, fontWeight: '700', color: '#0f172a' },
 
-  checkoutBtn: { marginTop: 16, padding: 12, borderRadius: 10, alignItems: 'center', flex: 1 },
-  checkoutBtnText: { color: '#fff', fontWeight: '800' },
+  formLabel: { marginTop: 16, color: '#374151', fontWeight: '700', marginBottom: 6 },
+  input: {
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    borderRadius: 10,
+    padding: 12,
+    backgroundColor: '#fff',
+    fontSize: 15,
+  },
 
-  cancelBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, backgroundColor: '#f3f4f6', flex: 1, alignItems: 'center', marginRight: 8 },
+  primaryBtn: {
+    backgroundColor: PRIMARY,
+    padding: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  primaryBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
 
-  toast: { position: 'absolute', bottom: 90, left: 24, right: 24, backgroundColor: PRIMARY, padding: 12, borderRadius: 10, alignItems: 'center', zIndex: 50 },
+  detailLogo: { width: 120, height: 120, borderRadius: 60, backgroundColor: '#eee', alignSelf: 'center', marginBottom: 16 },
+  detailName: { fontSize: 20, fontWeight: '800', color: '#0f172a', textAlign: 'center' },
+  detailOwner: { fontSize: 14, color: MUTED, textAlign: 'center', marginTop: 6 },
+  detailRow: { flexDirection: 'row', alignItems: 'center', marginTop: 12 },
+  detailLabel: { fontSize: 14, fontWeight: '600', marginRight: 8 },
+  detailValue: { fontSize: 14, color: '#374151', flex: 1 },
+  detailDesc: { fontSize: 14, color: '#6b7280', marginTop: 16, lineHeight: 22 },
+
+  detailProductImage: { width: '100%', height: 280, borderRadius: 12, backgroundColor: '#eee', marginBottom: 16 },
+  productDetailCategory: { fontSize: 12, color: PRIMARY, fontWeight: '700', textTransform: 'uppercase' },
+  detailPrice: { fontSize: 24, color: GOLD, fontWeight: '900', marginTop: 8 },
 });

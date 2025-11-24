@@ -11,7 +11,9 @@ import {
   Modal,
   Alert,
   ActivityIndicator,
+  useWindowDimensions,
 } from 'react-native';
+import RenderHtml from 'react-native-render-html';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Header from '../components/Header';
 import Svg, { Rect, Path } from 'react-native-svg';
@@ -31,6 +33,44 @@ const BookIcon = ({ size = 36, color = ACCENT }: any) => (
   </Svg>
 );
 
+const ModalContent = ({ viewModal, onClose }: any) => {
+  const { width } = useWindowDimensions();
+  
+  if (!viewModal) return null;
+  
+  const htmlContent = viewModal.content || '';
+  
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
+      <View style={styles.modalHeader}>
+        <Text style={styles.modalTitle}>{viewModal.title}</Text>
+        <TouchableOpacity onPress={onClose}>
+          <Text style={styles.closeIcon}>✕</Text>
+        </TouchableOpacity>
+      </View>
+
+      <ScrollView contentContainerStyle={{ padding: 16 }}>
+        <RenderHtml
+          contentWidth={width - 32}
+          source={{ html: htmlContent }}
+          tagsStyles={{
+            body: { color: '#374151', lineHeight: 22, fontSize: 15 },
+            p: { marginVertical: 8 },
+            h1: { color: '#111827', fontSize: 24, fontWeight: 'bold', marginVertical: 12 },
+            h2: { color: '#111827', fontSize: 20, fontWeight: 'bold', marginVertical: 10 },
+            h3: { color: '#111827', fontSize: 18, fontWeight: 'bold', marginVertical: 8 },
+            strong: { fontWeight: 'bold', color: '#111827' },
+            em: { fontStyle: 'italic' },
+            ul: { marginVertical: 8 },
+            ol: { marginVertical: 8 },
+            li: { marginVertical: 4 },
+          }}
+        />
+      </ScrollView>
+    </SafeAreaView>
+  );
+};
+
 const normalizeText = (v?: string) => {
   if (!v) return '';
   try {
@@ -44,9 +84,10 @@ interface Props {
   onNavigate?: (screen: string, params?: any) => void;
   onBack?: () => void;
   initialQuery?: string | null;
+  categoryFilter?: string | null;
 }
 
-const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) => {
+const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery, categoryFilter }) => {
   const [balance, setBalance] = useState(0);
   const [saved, setSaved] = useState<any[]>([]);
   const [query, setQuery] = useState('');
@@ -65,7 +106,8 @@ const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) =>
     if (initialQuery && initialQuery.trim().length > 0) {
       setQuery(initialQuery.trim());
     }
-  }, [initialQuery]);
+    console.log('[HuongDanLoiKhanScreen] Received categoryFilter:', categoryFilter);
+  }, [initialQuery, categoryFilter]);
 
   const loadLocal = async () => {
     try {
@@ -82,26 +124,51 @@ const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) =>
     setLoading(true);
     try {
       const remote = await API.getPrayerTemplates();
+      console.log('[HuongDanLoiKhanScreen] API response:', JSON.stringify(remote, null, 2));
       if (Array.isArray(remote) && remote.length) {
-        const mapped = remote.map((r: any, i: number) => ({
-          id: r.id ?? r._id ?? i,
-          title: r.title || r.name || r.heading || '',
-          occasion: r.occasion || r.event || r.category || '',
-          price: r.price ?? r.cost ?? 0,
-          content: r.content || r.body || r.description || '',
-        }));
+        const mapped = remote.map((r: any, i: number) => {
+          const title = r.title || r.name || r.heading || '';
+          // Auto-detect category from title if not provided
+          let category = r.category || '';
+          if (!category) {
+            const titleLower = title.toLowerCase();
+            if (titleLower.includes('tết') || titleLower.includes('tất niên') || titleLower.includes('giao thừa') || titleLower.includes('mùng 1')) {
+              category = 'tết';
+            } else if (titleLower.includes('vu lan')) {
+              category = 'vu lan';
+            } else if (titleLower.includes('rằm')) {
+              category = 'rằm';
+            } else if (titleLower.includes('thanh minh')) {
+              category = 'thanh minh';
+            } else if (titleLower.includes('ông công') || titleLower.includes('ông táo') || titleLower.includes('23 tháng chạp')) {
+              category = 'tết'; // Ông Táo liên quan đến Tết
+            } else if (titleLower.includes('tổ tiên')) {
+              category = 'tổ tiên';
+            }
+          }
+          
+          return {
+            id: r.id ?? r._id ?? i,
+            title,
+            occasion: r.occasion || r.event || category || '',
+            category,
+            price: r.price ?? r.cost ?? 0,
+            content: r.content || r.body || r.description || '',
+          };
+        });
+        console.log('[HuongDanLoiKhanScreen] Mapped templates:', JSON.stringify(mapped.map(m => ({ title: m.title, category: m.category })), null, 2));
         setTemplates(mapped);
       } else {
         setTemplates([
-          { id: 1, title: 'Lời khấn Tết chuẩn', occasion: 'Tết Nguyên Đán', price: 10, content: 'Lời khấn Tết — nội dung mẫu chi tiết...' },
-          { id: 2, title: 'Lời khấn cúng rằm', occasion: 'Rằm tháng', price: 6, content: 'Lời khấn cúng rằm — nội dung mẫu...' },
+          { id: 1, title: 'Lời khấn Tết chuẩn', occasion: 'Tết Nguyên Đán', category: 'tết', price: 10, content: 'Lời khấn Tết — nội dung mẫu chi tiết...' },
+          { id: 2, title: 'Lời khấn cúng rằm', occasion: 'Rằm tháng', category: 'rằm', price: 6, content: 'Lời khấn cúng rằm — nội dung mẫu...' },
         ]);
       }
     } catch (err) {
       console.warn('Templates load failed, fallback to local', err);
       setTemplates([
-        { id: 1, title: 'Lời khấn Tết chuẩn', occasion: 'Tết Nguyên Đán', price: 10, content: 'Lời khấn Tết — nội dung mẫu chi tiết...' },
-        { id: 2, title: 'Lời khấn cúng rằm', occasion: 'Rằm tháng', price: 6, content: 'Lời khấn cúng rằm — nội dung mẫu...' },
+        { id: 1, title: 'Lời khấn Tết chuẩn', occasion: 'Tết Nguyên Đán', category: 'tết', price: 10, content: 'Lời khấn Tết — nội dung mẫu chi tiết...' },
+        { id: 2, title: 'Lời khấn cúng rằm', occasion: 'Rằm tháng', category: 'rằm', price: 6, content: 'Lời khấn cúng rằm — nội dung mẫu...' },
       ]);
     } finally {
       setLoading(false);
@@ -199,9 +266,36 @@ const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) =>
       const title = normalizeText(t.title);
       const occasion = normalizeText(t.occasion);
       const content = normalizeText(t.content);
-      return vArr.some(v => title.includes(v) || occasion.includes(v) || content.includes(v));
+      const category = normalizeText(t.category || '');
+      return vArr.some(v => title.includes(v) || occasion.includes(v) || content.includes(v) || category.includes(v));
     });
   }, [query, templates]);
+
+  // Split prayers into related (matching categoryFilter) and others
+  const relatedPrayers = useMemo(() => {
+    if (!categoryFilter || categoryFilter.trim() === '') {
+      console.log('[HuongDanLoiKhanScreen] No categoryFilter, returning empty array');
+      return [];
+    }
+    const cat = normalizeText(categoryFilter);
+    console.log('[HuongDanLoiKhanScreen] categoryFilter normalized:', cat);
+    const result = filtered.filter((t) => {
+      const tCat = normalizeText(t.category || '');
+      const matches = tCat.includes(cat) || cat.includes(tCat);
+      console.log(`[HuongDanLoiKhanScreen] Prayer "${t.title}" category "${tCat}" matches "${cat}":`, matches);
+      return matches;
+    });
+    console.log('[HuongDanLoiKhanScreen] Related prayers count:', result.length);
+    return result;
+  }, [filtered, categoryFilter]);
+
+  const otherPrayers = useMemo(() => {
+    if (!categoryFilter || categoryFilter.trim() === '') return filtered;
+    const relatedIds = new Set(relatedPrayers.map(p => p.id));
+    const result = filtered.filter(t => !relatedIds.has(t.id));
+    console.log('[HuongDanLoiKhanScreen] Other prayers count:', result.length);
+    return result;
+  }, [filtered, relatedPrayers, categoryFilter]);
 
   const openSavedPrayer = (title: string) => {
     const p = saved.find(s => s.title === title);
@@ -249,28 +343,82 @@ const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) =>
         </View>
 
         <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 140 }}>
-          <View style={styles.section}>
-            {filtered.map(t => (
-              <View key={t.id} style={styles.templateCard}>
-                <View style={styles.templateIcon}><BookIcon /></View>
-                <View style={styles.templateInfo}>
-                  <Text style={styles.templateTitle}>{t.title}</Text>
-                  <Text style={styles.templateOccasion}>{t.occasion}</Text>
+          {categoryFilter && categoryFilter.trim() !== '' && relatedPrayers.length > 0 && (
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Lời khấn liên quan đến {categoryFilter}</Text>
+              {relatedPrayers.map(t => (
+                <View key={t.id} style={styles.templateCard}>
+                  <View style={styles.templateIcon}><BookIcon /></View>
+                  <View style={styles.templateInfo}>
+                    <Text style={styles.templateTitle}>{t.title}</Text>
+                    <Text style={styles.templateOccasion}>{t.occasion}</Text>
+                  </View>
+                  <View style={{ justifyContent: 'center' }}>
+                    {isPurchased(t) || (t.price === 0) ? (
+                      <TouchableOpacity style={[styles.buyButton, { backgroundColor: ACCENT }]} onPress={() => setViewModal(t)}>
+                        <Text style={styles.buyButtonText}>Xem</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity style={[styles.buyButton, { backgroundColor: GOLD }]} onPress={() => purchaseTemplate(t)}>
+                        {purchasing ? <ActivityIndicator color="#111" /> : <Text style={[styles.buyButtonText, { color: '#111827' }]}>Mua {t.price} coin</Text>}
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
-                <View style={{ justifyContent: 'center' }}>
-                  {isPurchased(t) || (t.price === 0) ? (
-                    <TouchableOpacity style={[styles.buyButton, { backgroundColor: ACCENT }]} onPress={() => setViewModal(t)}>
-                      <Text style={styles.buyButtonText}>Xem</Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <TouchableOpacity style={[styles.buyButton, { backgroundColor: GOLD }]} onPress={() => purchaseTemplate(t)}>
-                      {purchasing ? <ActivityIndicator color="#111" /> : <Text style={[styles.buyButtonText, { color: '#111827' }]}>Mua {t.price} coin</Text>}
-                    </TouchableOpacity>
-                  )}
+              ))}
+            </View>
+          )}
+
+          {categoryFilter && categoryFilter.trim() !== '' && otherPrayers.length > 0 && (
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Các lời khấn khác</Text>
+              {otherPrayers.map(t => (
+                <View key={t.id} style={styles.templateCard}>
+                  <View style={styles.templateIcon}><BookIcon /></View>
+                  <View style={styles.templateInfo}>
+                    <Text style={styles.templateTitle}>{t.title}</Text>
+                    <Text style={styles.templateOccasion}>{t.occasion}</Text>
+                  </View>
+                  <View style={{ justifyContent: 'center' }}>
+                    {isPurchased(t) || (t.price === 0) ? (
+                      <TouchableOpacity style={[styles.buyButton, { backgroundColor: ACCENT }]} onPress={() => setViewModal(t)}>
+                        <Text style={styles.buyButtonText}>Xem</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity style={[styles.buyButton, { backgroundColor: GOLD }]} onPress={() => purchaseTemplate(t)}>
+                        {purchasing ? <ActivityIndicator color="#111" /> : <Text style={[styles.buyButtonText, { color: '#111827' }]}>Mua {t.price} coin</Text>}
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
-              </View>
-            ))}
-          </View>
+              ))}
+            </View>
+          )}
+
+          {(!categoryFilter || categoryFilter.trim() === '') && (
+            <View style={styles.section}>
+              {filtered.map(t => (
+                <View key={t.id} style={styles.templateCard}>
+                  <View style={styles.templateIcon}><BookIcon /></View>
+                  <View style={styles.templateInfo}>
+                    <Text style={styles.templateTitle}>{t.title}</Text>
+                    <Text style={styles.templateOccasion}>{t.occasion}</Text>
+                  </View>
+                  <View style={{ justifyContent: 'center' }}>
+                    {isPurchased(t) || (t.price === 0) ? (
+                      <TouchableOpacity style={[styles.buyButton, { backgroundColor: ACCENT }]} onPress={() => setViewModal(t)}>
+                        <Text style={styles.buyButtonText}>Xem</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity style={[styles.buyButton, { backgroundColor: GOLD }]} onPress={() => purchaseTemplate(t)}>
+                        {purchasing ? <ActivityIndicator color="#111" /> : <Text style={[styles.buyButtonText, { color: '#111827' }]}>Mua {t.price} coin</Text>}
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
 
           <View style={[styles.section, { marginTop: 8 }]}>
             <Text style={styles.sectionTitle}>Đã lưu</Text>
@@ -288,16 +436,7 @@ const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery }) =>
         </ScrollView>
 
         <Modal visible={!!viewModal} animationType="slide" onRequestClose={() => setViewModal(null)}>
-          <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>{viewModal?.title}</Text>
-              <TouchableOpacity onPress={() => setViewModal(null)}><Text style={styles.closeIcon}>✕</Text></TouchableOpacity>
-            </View>
-
-            <ScrollView contentContainerStyle={{ padding: 16 }}>
-              <Text style={{ color: '#374151', lineHeight: 22 }}>{viewModal?.content}</Text>
-            </ScrollView>
-          </SafeAreaView>
+          <ModalContent viewModal={viewModal} onClose={() => setViewModal(null)} />
         </Modal>
       </SafeAreaView>
     </>

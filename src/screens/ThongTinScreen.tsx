@@ -168,6 +168,8 @@ const ThongTinScreen = ({ onNavigate }) => {
   const [notifVisible, setNotifVisible] = useState(false);
   const [banners, setBanners] = useState(FALLBACK_BANNERS);
   const [holidays, setHolidays] = useState(FALLBACK_HOLIDAYS);
+  const [prayers, setPrayers] = useState([]);
+  const [shops, setShops] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const isMountedRef = useRef(true);
@@ -205,11 +207,16 @@ const ThongTinScreen = ({ onNavigate }) => {
     const load = async () => {
       setLoading(true);
       try {
-        const [b, f] = await Promise.allSettled([API.getBanners(), API.getFestivals()]);
+        const [b, f, p, s] = await Promise.all([
+          API.getBanners().catch(() => []),
+          API.getFestivals().catch(() => []),
+          API.getPrayerTemplates().catch(() => []),
+          API.getShops().catch(() => []),
+        ]);
         if (!mounted) return;
 
-        if (b.status === 'fulfilled' && Array.isArray(b.value) && b.value.length) {
-          const mapped = b.value.map((x, i) => ({
+        if (Array.isArray(b) && b.length) {
+          const mapped = b.map((x: any, i: number) => ({
             id: x.id?.toString?.() || String(Math.random()),
             title: x.title || x.name || '',
             subtitle: x.subtitle || '',
@@ -220,22 +227,63 @@ const ThongTinScreen = ({ onNavigate }) => {
           setBanners(FALLBACK_BANNERS);
         }
 
-        if (f.status === 'fulfilled' && Array.isArray(f.value) && f.value.length) {
-          const mappedH = f.value.map((h, i) => ({
-            id: h.id ?? i,
-            title: h.title || h.name || '',
-            date: h.date || h.formattedDate || new Date().toISOString(),
-            lunarDate: h.lunarDate || h.lunar || '',
-            image: h.image || h.cover || FALLBACK_HOLIDAYS[i % FALLBACK_HOLIDAYS.length].image,
-            color: h.color || FALLBACK_HOLIDAYS[i % FALLBACK_HOLIDAYS.length].color,
-            raw: h,
-          }));
+        if (Array.isArray(f) && f.length) {
+          const mappedH = f.map((h: any, i: number) => {
+            const title = h.title || h.name || '';
+            // Auto-detect category from title
+            let category = h.category || '';
+            if (!category) {
+              const titleLower = title.toLowerCase();
+              if (titleLower.includes('tết') || titleLower.includes('nguyên đán')) {
+                category = 'tết';
+              } else if (titleLower.includes('vu lan')) {
+                category = 'vu lan';
+              } else if (titleLower.includes('rằm')) {
+                category = 'rằm';
+              } else if (titleLower.includes('thanh minh')) {
+                category = 'thanh minh';
+              }
+            }
+            
+            return {
+              id: h.id ?? i,
+              title,
+              date: h.date || h.formattedDate || new Date().toISOString(),
+              lunarDate: h.lunarDate || h.lunar || '',
+              category,
+              image: h.image || h.cover || FALLBACK_HOLIDAYS[i % FALLBACK_HOLIDAYS.length].image,
+              color: h.color || FALLBACK_HOLIDAYS[i % FALLBACK_HOLIDAYS.length].color,
+              raw: h,
+            };
+          });
+          console.log('[ThongTinScreen] Mapped holidays with categories:', mappedH.map(h => ({ title: h.title, category: h.category })));
           setHolidays(mappedH);
         } else {
           setHolidays(FALLBACK_HOLIDAYS);
         }
+
+        if (Array.isArray(p) && p.length) {
+          const mappedP = p.map((prayer: any) => ({
+            id: prayer.id ?? prayer._id,
+            title: prayer.title || prayer.name || '',
+            category: prayer.category || '',
+            price: prayer.price ?? 0,
+            content: prayer.content || '',
+          }));
+          setPrayers(mappedP);
+        }
+
+        // Load and sort shops by rating (highest first)
+        if (Array.isArray(s) && s.length) {
+          const sortedShops = s.sort((a: any, b: any) => {
+            const ratingA = Number(a.rating) || 0;
+            const ratingB = Number(b.rating) || 0;
+            return ratingB - ratingA; // Descending order
+          });
+          setShops(sortedShops.slice(0, 4)); // Show top 4 shops
+        }
       } catch (e) {
-        console.warn('Load banners/festivals error:', e);
+        console.warn('Load banners/festivals/prayers/shops error:', e);
         setBanners(FALLBACK_BANNERS);
         setHolidays(FALLBACK_HOLIDAYS);
       } finally {
@@ -327,7 +375,149 @@ const ThongTinScreen = ({ onNavigate }) => {
           })}
         </ScrollView>
 
-        <View style={[globalStyles.sectionHeader, { marginTop: 6 }]}>
+        <View style={[globalStyles.sectionHeader, { marginTop: 24 }]}>
+          <View style={[globalStyles.sectionIndicator, { backgroundColor: PRIMARY }]} />
+          <Text style={globalStyles.sectionTitle}>Văn khấn mẫu</Text>
+          <TouchableOpacity 
+            style={{ marginLeft: 'auto', paddingHorizontal: 12, paddingVertical: 6 }}
+            onPress={() => onNavigate && onNavigate('huongdanloikhan')}
+          >
+            <Text style={{ color: PRIMARY, fontWeight: '600', fontSize: 13 }}>Xem tất cả →</Text>
+          </TouchableOpacity>
+        </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16 }}>
+          {prayers.length > 0 ? (
+            prayers.slice(0, 3).map((prayer) => (
+              <TouchableOpacity 
+                key={prayer.id}
+                activeOpacity={0.92} 
+                style={localStyles.prayerCard}
+                onPress={() => onNavigate && onNavigate('huongdanloikhan', { query: prayer.category || prayer.title })}
+              >
+                <View style={localStyles.prayerIconWrap}>
+                  <Text style={localStyles.prayerIcon}>
+                    {prayer.category?.toLowerCase().includes('tết') ? '📿' : 
+                     prayer.category?.toLowerCase().includes('rằm') ? '🙏' : '📖'}
+                  </Text>
+                </View>
+                <View style={localStyles.prayerBody}>
+                  <Text style={localStyles.prayerTitle} numberOfLines={2}>{prayer.title}</Text>
+                  <Text style={localStyles.prayerOccasion}>{prayer.category}</Text>
+                  {prayer.price > 0 && <Text style={localStyles.prayerPrice}>{prayer.price} coin</Text>}
+                </View>
+              </TouchableOpacity>
+            ))
+          ) : (
+            <>
+              <TouchableOpacity 
+                activeOpacity={0.92} 
+                style={localStyles.prayerCard}
+                onPress={() => onNavigate && onNavigate('huongdanloikhan', { query: 'Tết' })}
+              >
+                <View style={localStyles.prayerIconWrap}>
+                  <Text style={localStyles.prayerIcon}>📿</Text>
+                </View>
+                <View style={localStyles.prayerBody}>
+                  <Text style={localStyles.prayerTitle} numberOfLines={2}>Lời khấn Tết Nguyên Đán</Text>
+                  <Text style={localStyles.prayerOccasion}>Dành cho ngày Tết</Text>
+                  <Text style={localStyles.prayerPrice}>10 coin</Text>
+                </View>
+              </TouchableOpacity>
+
+              <TouchableOpacity 
+                activeOpacity={0.92} 
+                style={localStyles.prayerCard}
+                onPress={() => onNavigate && onNavigate('huongdanloikhan', { query: 'Rằm' })}
+              >
+                <View style={localStyles.prayerIconWrap}>
+                  <Text style={localStyles.prayerIcon}>🙏</Text>
+                </View>
+                <View style={localStyles.prayerBody}>
+                  <Text style={localStyles.prayerTitle} numberOfLines={2}>Lời khấn cúng rằm</Text>
+                  <Text style={localStyles.prayerOccasion}>Cúng rằm hàng tháng</Text>
+                  <Text style={localStyles.prayerPrice}>6 coin</Text>
+                </View>
+              </TouchableOpacity>
+            </>
+          )}
+        </ScrollView>
+
+        <View style={[globalStyles.sectionHeader, { marginTop: 24 }]}>
+          <View style={[globalStyles.sectionIndicator, { backgroundColor: GOLD }]} />
+          <Text style={globalStyles.sectionTitle}>Đề xuất nhà cung cấp</Text>
+          <TouchableOpacity 
+            style={{ marginLeft: 'auto', paddingHorizontal: 12, paddingVertical: 6 }}
+            onPress={() => onNavigate && onNavigate('dexuatnhabanhang')}
+          >
+            <Text style={{ color: GOLD, fontWeight: '600', fontSize: 13 }}>Xem tất cả →</Text>
+          </TouchableOpacity>
+        </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16 }}>
+          {shops.length > 0 ? (
+            shops.map((shop: any) => {
+              const rating = shop.rating ? Number(shop.rating) : 5.0;
+              return (
+                <TouchableOpacity 
+                  key={shop.id}
+                  activeOpacity={0.92} 
+                  style={localStyles.storeCard}
+                  onPress={() => onNavigate && onNavigate('dexuatnhabanhang')}
+                >
+                  <Image 
+                    source={{ uri: shop.logo || 'https://via.placeholder.com/400x400?text=Shop' }}
+                    style={localStyles.storeImage}
+                    resizeMode="cover"
+                  />
+                  <View style={localStyles.storeBody}>
+                    <Text style={localStyles.storeTitle} numberOfLines={1}>{shop.name}</Text>
+                    <Text style={localStyles.storeAddress} numberOfLines={2}>{shop.address}</Text>
+                    <Text style={localStyles.storeNote}>⭐ {rating.toFixed(1)} • {shop.owner}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })
+          ) : (
+            <>
+              <TouchableOpacity 
+                activeOpacity={0.92} 
+                style={localStyles.storeCard}
+                onPress={() => onNavigate && onNavigate('dexuatnhabanhang')}
+              >
+                <Image 
+                  source={{ uri: 'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?q=80&w=400' }}
+                  style={localStyles.storeImage}
+                  resizeMode="cover"
+                />
+                <View style={localStyles.storeBody}>
+                  <Text style={localStyles.storeTitle} numberOfLines={1}>Cửa hàng Lễ Tâm</Text>
+                  <Text style={localStyles.storeAddress} numberOfLines={2}>123 Hoàng Quốc Việt, Hà Nội</Text>
+                  <Text style={localStyles.storeNote}>⭐ Uy tín - giao hàng toàn quốc</Text>
+                </View>
+              </TouchableOpacity>
+
+              <TouchableOpacity 
+                activeOpacity={0.92} 
+                style={localStyles.storeCard}
+                onPress={() => onNavigate && onNavigate('dexuatnhabanhang')}
+              >
+                <Image 
+                  source={{ uri: 'https://images.unsplash.com/photo-1601372112438-0b8d9a0bf8ad?q=80&w=400' }}
+                  style={localStyles.storeImage}
+                  resizeMode="cover"
+                />
+                <View style={localStyles.storeBody}>
+                  <Text style={localStyles.storeTitle} numberOfLines={1}>Nhà bán Tâm An</Text>
+                  <Text style={localStyles.storeAddress} numberOfLines={2}>45 Trần Phú, TP. Hồ Chí Minh</Text>
+                  <Text style={localStyles.storeNote}>🎁 Đặt trước giảm 10%</Text>
+                </View>
+              </TouchableOpacity>
+            </>
+          )}
+        </ScrollView>
+
+        <View style={[globalStyles.sectionHeader, { marginTop: 24 }]}>
           <View style={[globalStyles.sectionIndicator, { backgroundColor: GOLD }]} />
           <Text style={globalStyles.sectionTitle}>Khám phá thêm</Text>
 
@@ -352,6 +542,35 @@ const ThongTinScreen = ({ onNavigate }) => {
             <Text style={globalStyles.videoTitle}>Tìm hiểu về các ngày lễ</Text>
             <Text style={globalStyles.videoDesc}>Khám phá ý nghĩa và cách chuẩn bị cho từng ngày lễ quan trọng</Text>
           </View>
+        </View>
+
+        {/* Utility Grid */}
+        <View style={[globalStyles.sectionHeader, { marginTop: 24 }]}>
+          <View style={[globalStyles.sectionIndicator, { backgroundColor: GOLD }]} />
+          <Text style={globalStyles.sectionTitle}>Tiện ích</Text>
+        </View>
+        
+        <View style={localStyles.utilityGrid}>
+          <TouchableOpacity style={localStyles.utilityItem} onPress={() => onNavigate && onNavigate('dexuatnhabanhang')}>
+            <View style={[localStyles.utilityIcon, { backgroundColor: '#DBEAFE' }]}>
+              <Text style={localStyles.utilityEmoji}>🏪</Text>
+            </View>
+            <Text style={localStyles.utilityLabel}>Mua Sắm</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={localStyles.utilityItem} onPress={() => onNavigate && onNavigate('timthaycung')}>
+            <View style={[localStyles.utilityIcon, { backgroundColor: '#FCE7F3' }]}>
+              <Text style={localStyles.utilityEmoji}>☯️</Text>
+            </View>
+            <Text style={localStyles.utilityLabel}>Tìm Thầy</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={localStyles.utilityItem} onPress={() => onNavigate && onNavigate('topup')}>
+            <View style={[localStyles.utilityIcon, { backgroundColor: '#D1FAE5' }]}>
+              <Text style={localStyles.utilityEmoji}>💰</Text>
+            </View>
+            <Text style={localStyles.utilityLabel}>Nạp Coin</Text>
+          </TouchableOpacity>
         </View>
 
         <View style={{ paddingHorizontal: 4, marginTop: 8 }}>
@@ -456,6 +675,96 @@ const localStyles = StyleSheet.create({
   gregorianText: { fontSize: 13, color: '#374151', fontWeight: '600' },
   lunarText: { fontSize: 12, color: '#6b7280', marginTop: 2 },
   linkText: { color: PRIMARY, marginTop: 8, fontWeight: '700', fontSize: 13, textAlign: 'left' },
+
+  // Utility Grid
+  utilityGrid: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    marginBottom: 20,
+  },
+  utilityItem: {
+    alignItems: 'center',
+    flex: 1,
+  },
+  utilityIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 8,
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.08, shadowRadius: 4 },
+      android: { elevation: 3 },
+    }),
+  },
+  utilityEmoji: {
+    fontSize: 32,
+  },
+  utilityLabel: {
+    fontSize: 12,
+    color: '#374151',
+    fontWeight: '500',
+    textAlign: 'center',
+  },
+
+  // Prayer cards
+  prayerCard: {
+    width: 180,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+    marginRight: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.06, shadowRadius: 8 },
+      android: { elevation: 2 },
+    }),
+  },
+  prayerIconWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#FFF8F0',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 10,
+  },
+  prayerIcon: { fontSize: 24 },
+  prayerBody: { flex: 1 },
+  prayerTitle: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
+  prayerOccasion: { fontSize: 11, color: '#6b7280', marginTop: 2 },
+  prayerPrice: { fontSize: 13, fontWeight: '700', color: GOLD, marginTop: 4 },
+
+  // Store cards
+  storeCard: {
+    width: 240,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+    marginRight: 12,
+    overflow: 'hidden',
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.06, shadowRadius: 8 },
+      android: { elevation: 2 },
+    }),
+  },
+  storeImage: {
+    width: '100%',
+    height: 120,
+    borderRadius: 10,
+    backgroundColor: '#eee',
+    marginBottom: 8,
+  },
+  storeBody: { paddingHorizontal: 4 },
+  storeTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  storeAddress: { fontSize: 12, color: '#6b7280', marginTop: 4 },
+  storeNote: { fontSize: 12, color: PRIMARY, marginTop: 6, fontWeight: '600' },
 });
 
 export default ThongTinScreen;

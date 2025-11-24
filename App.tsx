@@ -14,6 +14,7 @@ import HuongDanThucHanhScreen from './src/screens/HuongDanThucHanhScreen';
 import HuongDanLoiKhanScreen from './src/screens/HuongDanLoiKhanScreen';
 import DeXuatNhaBanHangScreen from './src/screens/DeXuatNhaBanHangScreen';
 import TimThayCungScreen from './src/screens/TimThayCungScreen';
+import TopUpScreen from './src/screens/TopUpScreen';
 import HolidayDetailScreen from './src/screens/HolidayDetailScreen';
 import ChatBot from './src/components/ChatBot';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -225,6 +226,7 @@ const App: React.FC = () => {
               onBack={goBack}
               onNavigate={navigateTo}
               initialQuery={screenParams?.query}
+              categoryFilter={screenParams?.categoryFilter}
             />
           );
         }
@@ -233,6 +235,9 @@ const App: React.FC = () => {
         }
         if (currentScreen === 'timthaycung') {
           return <TimThayCungScreen key="timthaycung" onBack={goBack} />;
+        }
+        if (currentScreen === 'topup') {
+          return <TopUpScreen key="topup" />;
         }
         return <ThongTinScreen key="thongtin-main" onNavigate={navigateTo} />;
       })()}

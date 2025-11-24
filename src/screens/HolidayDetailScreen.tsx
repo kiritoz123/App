@@ -98,6 +98,24 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
   }
 
   const title = holiday.title || holiday.name || '';
+  
+  // Auto-detect category from title since API doesn't provide it
+  let category = (holiday.category || '').toLowerCase();
+  if (!category || category.trim() === '') {
+    const titleLower = title.toLowerCase();
+    if (titleLower.includes('tết') || titleLower.includes('nguyên đán') || 
+        titleLower.includes('giao thừa') || titleLower.includes('mùng 1')) {
+      category = 'tết';
+    } else if (titleLower.includes('vu lan')) {
+      category = 'vu lan';
+    } else if (titleLower.includes('rằm')) {
+      category = 'rằm';
+    } else if (titleLower.includes('thanh minh')) {
+      category = 'thanh minh';
+    }
+  }
+  
+  console.log('[HolidayDetailScreen] Holiday data:', { title, category, rawCategory: holiday.category });
   const greg = formatGregorianVerbose(holiday.date || holiday.formattedDate);
   const lunar = holiday.lunarDate || holiday.lunar || holiday.raw?.lunarDate || '';
 
@@ -190,7 +208,10 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
                 <Text style={styles.templateTitle}>Mẫu lời khấn tiêu biểu</Text>
                 <Text style={styles.templateOccasion}>Dành cho {title}</Text>
               </View>
-              <TouchableOpacity style={styles.readButton} onPress={() => onNavigate('huongdanloikhan')}>
+              <TouchableOpacity style={styles.readButton} onPress={() => {
+                console.log('[HolidayDetailScreen] Navigate to huongdanloikhan with categoryFilter:', category);
+                onNavigate('huongdanloikhan', { categoryFilter: category });
+              }}>
                 <Text style={styles.readButtonText}>Xem</Text>
               </TouchableOpacity>
             </View>

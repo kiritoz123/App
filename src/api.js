@@ -93,4 +93,68 @@ export default {
     const res = await client.get('/api/public/blogs');
     return res.data;
   },
+
+  // Items / dụng cụ chuẩn bị
+  async getItems(festivalType) {
+    const params = festivalType ? { festivalType } : {};
+    const res = await client.get('/api/public/items', { params });
+    return res.data;
+  },
+
+  // Shops - Public
+  async getShops() {
+    const res = await client.get('/api/public/shops');
+    return res.data;
+  },
+  async getShopById(id) {
+    const res = await client.get(`/api/public/shops/${id}`);
+    return res.data;
+  },
+
+  // Products - Public
+  async getProducts(shopId, category) {
+    const params = {};
+    if (shopId) params.shopId = shopId;
+    if (category) params.category = category;
+    const res = await client.get('/api/public/products', { params });
+    return res.data;
+  },
+  async getProductById(id) {
+    const res = await client.get(`/api/public/products/${id}`);
+    return res.data;
+  },
+
+  // Shop Management - User (requires auth)
+  async createShop(data) {
+    const headers = await getAuthHeader();
+    const res = await client.post('/api/user/shop', data, { headers });
+    return res.data;
+  },
+  async updateShop(data) {
+    const headers = await getAuthHeader();
+    const res = await client.put('/api/user/shop', data, { headers });
+    return res.data;
+  },
+  async getMyShop() {
+    const headers = await getAuthHeader();
+    const res = await client.get('/api/user/shop', { headers });
+    return res.data;
+  },
+
+  // Product Management - User (requires auth)
+  async createProduct(data) {
+    const headers = await getAuthHeader();
+    const res = await client.post('/api/user/shop/products', data, { headers });
+    return res.data;
+  },
+  async updateProduct(id, data) {
+    const headers = await getAuthHeader();
+    const res = await client.put(`/api/user/shop/products/${id}`, data, { headers });
+    return res.data;
+  },
+  async deleteProduct(id) {
+    const headers = await getAuthHeader();
+    const res = await client.delete(`/api/user/shop/products/${id}`, { headers });
+    return res.data;
+  },
 };

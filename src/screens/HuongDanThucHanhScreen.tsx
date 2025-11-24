@@ -78,7 +78,17 @@ const GroupPanel = ({ title, groupKey, items, openSection, setOpenSection, toggl
               <View style={[styles.checkbox, it.checked && styles.checkboxChecked]}>
                 {it.checked && <Text style={styles.checkboxMark}>✓</Text>}
               </View>
-              <Text style={styles.checkLabel}>{it.label}</Text>
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <Text style={styles.checkLabel}>{it.label}</Text>
+                  {it.apiData?.isRequired && (
+                    <Text style={{ color: '#ef4444', fontSize: 11, marginLeft: 6, fontWeight: '700' }}>*</Text>
+                  )}
+                </View>
+                {it.apiData?.description && (
+                  <Text style={{ color: '#6b7280', fontSize: 12, marginTop: 2 }}>{it.apiData.description}</Text>
+                )}
+              </View>
             </TouchableOpacity>
           ))}
 
@@ -100,6 +110,8 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
   const [checklist, setChecklist] = useState(cloneChecklist());
   const [openSection, setOpenSection] = useState('dungcu');
   const [syncing, setSyncing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [apiItems, setApiItems] = useState([]);
 
   // image states
   const [imgLoading, setImgLoading] = useState(false);
@@ -107,8 +119,74 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
   const [reloadKey, setReloadKey] = useState(0); // used to force remount Image on retry
 
   useEffect(() => {
-    // optional: load saved checklist from server/user if needed
+    loadItems();
   }, []);
+
+  const loadItems = async () => {
+    setLoading(true);
+    try {
+      const items = await API.getItems(); // Load all items
+      if (Array.isArray(items) && items.length > 0) {
+        setApiItems(items);
+        // Convert API items to checklist format
+        const newChecklist = convertApiItemsToChecklist(items);
+        setChecklist(newChecklist);
+      }
+    } catch (err) {
+      console.warn('[HuongDanThucHanhScreen] Failed to load items from API', err);
+      // Keep default checklist if API fails
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const convertApiItemsToChecklist = (items) => {
+    // Group items by category based on name/description keywords
+    const dungcu = [];
+    const dole = [];
+    const hoaqua = [];
+    const thit = [];
+
+    items.forEach((item, index) => {
+      const nameLower = (item.name || '').toLowerCase();
+      const descLower = (item.description || '').toLowerCase();
+      
+      const checkItem = {
+        id: `api-${item.id}`,
+        label: item.quantity ? `${item.name} (${item.quantity})` : item.name,
+        checked: false,
+        apiData: item,
+      };
+
+      // Categorize based on keywords
+      if (nameLower.includes('mâm') || nameLower.includes('khay') || 
+          nameLower.includes('dao') || nameLower.includes('kéo') ||
+          nameLower.includes('bình') || nameLower.includes('khăn')) {
+        dungcu.push(checkItem);
+      } else if (nameLower.includes('vàng mã') || nameLower.includes('hương') || 
+                 nameLower.includes('nhang') || nameLower.includes('nến') ||
+                 nameLower.includes('gạo') || nameLower.includes('muối') ||
+                 nameLower.includes('rượu') || nameLower.includes('trà') ||
+                 nameLower.includes('nước')) {
+        dole.push(checkItem);
+      } else if (nameLower.includes('trái cây') || nameLower.includes('hoa') ||
+                 nameLower.includes('quả') || nameLower.includes('ngũ quả')) {
+        hoaqua.push(checkItem);
+      } else if (nameLower.includes('thịt') || nameLower.includes('đồ chín')) {
+        thit.push(checkItem);
+      } else {
+        // Default to dụng cụ if can't categorize
+        dole.push(checkItem);
+      }
+    });
+
+    return {
+      dungcu: dungcu.length > 0 ? dungcu : cloneChecklist().dungcu,
+      dole: dole.length > 0 ? dole : cloneChecklist().dole,
+      hoaqua: hoaqua.length > 0 ? hoaqua : cloneChecklist().hoaqua,
+      thit: thit.length > 0 ? thit : cloneChecklist().thit,
+    };
+  };
 
   const toggleItem = (groupKey, itemId) => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
@@ -174,6 +252,13 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
         </View>
 
         <ScrollView style={styles.container} contentContainerStyle={{ padding: 16, paddingBottom: 120 }}>
+          {loading && (
+            <View style={{ padding: 20, alignItems: 'center' }}>
+              <ActivityIndicator size="large" color={ACCENT} />
+              <Text style={{ color: '#6b7280', marginTop: 8 }}>Đang tải danh sách chuẩn bị...</Text>
+            </View>
+          )}
+
           <View style={styles.card}>
             <View style={styles.cardHeaderRow}>
               <Text style={styles.cardTitle}>Ảnh tham khảo</Text>
@@ -317,26 +402,79 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
               </View>
             </View>
           </View>
-        </ScrollView>
 
-        <View style={styles.actionBar}>
-          <TouchableOpacity style={[styles.actionButton, styles.actionPrimary]} onPress={() => onNavigate('huongdanloikhan')}>
-            <Text style={styles.actionLabel}>Lời khấn</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.actionButton, styles.actionPrimary]} onPress={() => onNavigate('dexuatnhabanhang')}>
-            <Text style={styles.actionLabel}>Nhà bán hàng</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.actionButton, styles.actionPrimary]} onPress={() => onNavigate('timthaycung')}>
-            <Text style={styles.actionLabel}>Tìm thầy</Text>
-          </TouchableOpacity>
-        </View>
+          {/* Utility Grid */}
+          <View style={styles.utilityGrid}>
+            <TouchableOpacity style={styles.utilityItem} onPress={() => onNavigate && onNavigate('dexuatnhabanhang')}>
+              <View style={[styles.utilityIcon, { backgroundColor: '#DBEAFE' }]}>
+                <Text style={styles.utilityEmoji}>🏪</Text>
+              </View>
+              <Text style={styles.utilityLabel}>Mua Sắm</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.utilityItem} onPress={() => onNavigate && onNavigate('timthaycung')}>
+              <View style={[styles.utilityIcon, { backgroundColor: '#FCE7F3' }]}>
+                <Text style={styles.utilityEmoji}>☯️</Text>
+              </View>
+              <Text style={styles.utilityLabel}>Tìm Thầy</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.utilityItem} onPress={() => onNavigate && onNavigate('topup')}>
+              <View style={[styles.utilityIcon, { backgroundColor: '#D1FAE5' }]}>
+                <Text style={styles.utilityEmoji}>💰</Text>
+              </View>
+              <Text style={styles.utilityLabel}>Nạp Coin</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
       </SafeAreaView>
     </>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#f8fafc' },
+  safeArea: { flex: 1, backgroundColor: '#ffffff' },
+  
+  // Utility Grid
+  utilityGrid: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    paddingVertical: 16,
+    paddingHorizontal: 8,
+    marginBottom: 12,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 8 },
+      android: { elevation: 2 },
+    }),
+  },
+  utilityItem: {
+    alignItems: 'center',
+    flex: 1,
+  },
+  utilityIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 6,
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.08, shadowRadius: 4 },
+      android: { elevation: 3 },
+    }),
+  },
+  utilityEmoji: {
+    fontSize: 28,
+  },
+  utilityLabel: {
+    fontSize: 11,
+    color: '#374151',
+    fontWeight: '500',
+    textAlign: 'center',
+  },
+  
   header: {
     height: 56,
     backgroundColor: '#ffffff',
@@ -380,11 +518,11 @@ const styles = StyleSheet.create({
   badgeText: { color: '#0f172a', fontWeight: '700', fontSize: 12 },
 
   checklist: { marginTop: 8, paddingLeft: 6 },
-  checkRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
-  checkbox: { width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: '#cbd5e1', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
+  checkRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 12, paddingRight: 8 },
+  checkbox: { width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: '#cbd5e1', justifyContent: 'center', alignItems: 'center', marginRight: 12, marginTop: 2 },
   checkboxChecked: { backgroundColor: ACCENT, borderColor: ACCENT },
   checkboxMark: { color: '#fff', fontWeight: '700' },
-  checkLabel: { color: '#111827', fontSize: 15 },
+  checkLabel: { color: '#111827', fontSize: 15, fontWeight: '600' },
 
   rowActions: { flexDirection: 'row', marginTop: 6 },
   smallBtn: { backgroundColor: ACCENT, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, marginRight: 8 },
@@ -403,28 +541,6 @@ const styles = StyleSheet.create({
   stepIndexText: { color: '#0f172a', fontWeight: '700' },
   stepTitle: { fontWeight: '700', color: '#0f172a' },
   stepDesc: { color: '#6b7280', marginTop: 4 },
-
-  actionBar: {
-    position: 'absolute',
-    bottom: 12,
-    left: 12,
-    right: 12,
-    height: 68,
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    shadowColor: '#000',
-    shadowOpacity: 0.06,
-    shadowOffset: { width: 0, height: 6 },
-    shadowRadius: 12,
-    elevation: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-  },
-  actionButton: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 8, marginHorizontal: 6, borderRadius: 12 },
-  actionPrimary: { backgroundColor: ACCENT },
-  actionLabel: { fontSize: 13, color: '#ffffff', fontWeight: '700' },
 });
 
 export default HuongDanThucHanhScreen;
