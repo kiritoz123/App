@@ -157,4 +157,136 @@ export default {
     const res = await client.delete(`/api/user/shop/products/${id}`, { headers });
     return res.data;
   },
+
+  // Family Trees - Gia phả
+  async createFamilyTree(data) {
+    const headers = await getAuthHeader();
+    const res = await client.post('/api/family-trees', data, { headers });
+    return res.data;
+  },
+  async getFamilyTrees() {
+    const headers = await getAuthHeader();
+    const res = await client.get('/api/family-trees', { headers });
+    return res.data;
+  },
+  async getFamilyTreeById(id) {
+    const headers = await getAuthHeader();
+    const res = await client.get(`/api/family-trees/${id}`, { headers });
+    return res.data;
+  },
+  async updateFamilyTree(id, data) {
+    const headers = await getAuthHeader();
+    const res = await client.put(`/api/family-trees/${id}`, data, { headers });
+    return res.data;
+  },
+  async deleteFamilyTree(id) {
+    const headers = await getAuthHeader();
+    const res = await client.delete(`/api/family-trees/${id}`, { headers });
+    return res.data;
+  },
+
+  // Family Members - Thành viên gia phả
+  async addFamilyMember(familyTreeId, data) {
+    const headers = await getAuthHeader();
+    const res = await client.post(`/api/family-trees/${familyTreeId}/members`, data, { headers });
+    return res.data;
+  },
+  async getFamilyMemberById(memberId) {
+    const headers = await getAuthHeader();
+    const res = await client.get(`/api/family-trees/members/${memberId}`, { headers });
+    return res.data;
+  },
+  async updateFamilyMember(memberId, data) {
+    const headers = await getAuthHeader();
+    const res = await client.put(`/api/family-trees/members/${memberId}`, data, { headers });
+    return res.data;
+  },
+  async deleteFamilyMember(memberId) {
+    const headers = await getAuthHeader();
+    const res = await client.delete(`/api/family-trees/members/${memberId}`, { headers });
+    return res.data;
+  },
+
+  // Media - Album, ghi âm, ghi chú cho thành viên
+  async uploadMediaForMember(familyMemberId, formData) {
+    const headers = await getAuthHeader();
+    const res = await client.post(`/api/family-trees/members/${familyMemberId}/media/upload`, formData, {
+      headers: { ...headers, 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  async createTextNoteForMember(familyMemberId, data) {
+    const headers = await getAuthHeader();
+    const res = await client.post(`/api/family-trees/members/${familyMemberId}/media/text`, data, { headers });
+    return res.data;
+  },
+  async getMemberMedia(familyMemberId, type) {
+    const headers = await getAuthHeader();
+    const params = type ? { type } : {};
+    const res = await client.get(`/api/family-trees/members/${familyMemberId}/media`, { headers, params });
+    return res.data;
+  },
+  async updateMedia(mediaId, data) {
+    const headers = await getAuthHeader();
+    const res = await client.put(`/api/media/${mediaId}`, data, { headers });
+    return res.data;
+  },
+  async deleteMedia(mediaId) {
+    const headers = await getAuthHeader();
+    const res = await client.delete(`/api/media/${mediaId}`, { headers });
+    return res.data;
+  },
+
+  // ==================== ALBUMS API ====================
+  // Create new album
+  async createAlbum(data) {
+    const headers = await getAuthHeader();
+    const res = await client.post('/api/albums', data, { headers });
+    return res.data;
+  },
+  // Get all albums of current user
+  async getAlbums() {
+    const headers = await getAuthHeader();
+    const res = await client.get('/api/albums', { headers });
+    return res.data;
+  },
+  // Get album by ID
+  async getAlbumById(albumId) {
+    const headers = await getAuthHeader();
+    const res = await client.get(`/api/albums/${albumId}`, { headers });
+    return res.data;
+  },
+  // Update album
+  async updateAlbum(albumId, data) {
+    const headers = await getAuthHeader();
+    const res = await client.put(`/api/albums/${albumId}`, data, { headers });
+    return res.data;
+  },
+  // Delete album
+  async deleteAlbum(albumId) {
+    const headers = await getAuthHeader();
+    const res = await client.delete(`/api/albums/${albumId}`, { headers });
+    return res.data;
+  },
+  // Upload media to album (image/audio/video)
+  async uploadMediaToAlbum(albumId, formData) {
+    const headers = await getAuthHeader();
+    const res = await client.post(`/api/albums/${albumId}/media/upload`, formData, {
+      headers: { ...headers, 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  // Create text note in album
+  async createTextNoteInAlbum(albumId, data) {
+    const headers = await getAuthHeader();
+    const res = await client.post(`/api/albums/${albumId}/media/text`, data, { headers });
+    return res.data;
+  },
+  // Get media list in album
+  async getAlbumMedia(albumId, type) {
+    const headers = await getAuthHeader();
+    const params = type ? { type } : {};
+    const res = await client.get(`/api/albums/${albumId}/media`, { headers, params });
+    return res.data;
+  },
 };

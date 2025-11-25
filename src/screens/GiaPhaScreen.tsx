@@ -23,6 +23,7 @@ import Header from '../components/Header';
 import { styles } from './GiaPha/GiaPhaStyles';
 import { FamilyMember, Memorial, Tribute, Event } from './GiaPha/type.ts';
 import { computeTreeLayout } from './GiaPha/treeLayout.ts';
+import API from '../api';
 
 // media deps (ensure installed in project)
 import { launchImageLibrary } from 'react-native-image-picker';
@@ -84,6 +85,7 @@ const GiaPhaScreen: React.FC = () => {
   const [memorials, setMemorials] = useState<Memorial[]>([]);
   const [tributes, setTributes] = useState<Tribute[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
+  const [familyTreeId, setFamilyTreeId] = useState<number | null>(null);
 
   const [showAddMemberModal, setShowAddMemberModal] = useState(false);
   const [showEditMemberModal, setShowEditMemberModal] = useState(false);
@@ -721,7 +723,7 @@ const GiaPhaScreen: React.FC = () => {
     }
   };
 
-  // --- image pick handler (upload if logged in) ---
+  // --- image pick handler (upload to backend API) ---
   const pickImageForMember = async (memberId: string | null, mode: 'avatar' | 'album' = 'album'): Promise<string | null> => {
     try {
       const res = await launchImageLibrary({
@@ -734,100 +736,118 @@ const GiaPhaScreen: React.FC = () => {
       const asset = res.assets && res.assets[0];
       if (!asset || !asset.uri) return null;
       const uri = asset.uri;
-      // if no login -> alert and keep local-only behavior
+
+      // Check if user is logged in
       const token = await getAuthToken();
       if (!token) {
         Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để upload ảnh lên server.');
-        // fallback: keep local uri in app storage
-        if (!memberId) return uri;
-        const nextMembers = familyMembers.map(m => {
-          if (m.id !== memberId) return m;
-          const existingAlbums = Array.isArray(m.albums) ? [...m.albums] : [];
-          if (!existingAlbums.includes(uri)) existingAlbums.push(uri);
-          if (mode === 'avatar') {
-            return { ...m, avatar: uri, albums: existingAlbums };
-          } else {
-            return { ...m, albums: existingAlbums };
-          }
-        });
-        setFamilyMembers(nextMembers);
-        const fresh = nextMembers.find(mm => mm.id === memberId) || null;
-        setSelectedMember(fresh);
-        await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
-        DeviceEventEmitter.emit('giaPhaUpdated');
+        return null;
+      }
+
+      // If no memberId (adding new member), just return local URI
+      if (!memberId) {
         return uri;
       }
 
-      // create filename that includes memberId
-      const ext = getExtensionFromMimeOrUri(asset.type, uri);
-      let baseName = memberId ? `${memberId}_giapha` : `new_${Date.now()}_giapha`;
-      baseName = sanitizeFilename(baseName);
-      const filename = `${baseName}${ext}`;
-
-      const mimeType = asset.type || 'image/jpeg';
-      const up = await uploadFileToServer(uri, filename, mimeType, token);
-      if (!up.ok) {
-        Alert.alert('Upload thất bại', up.message || 'Không thể upload ảnh');
-        return null;
-      }
-      let fileUrl = up.data?.file?.url || null;
-      if (!fileUrl) {
-        Alert.alert('Upload thất bại', 'Server không trả về đường dẫn file');
-        return null;
-      }
-
-      // Ensure normalization enforced (in case server sent raw http path)
       try {
-        fileUrl = cleanReturnedUrl(fileUrl) || fileUrl;
-      } catch (e) {
-        // ignore and keep original
-      }
-
-      // Try to download to local cache for display (fallback if remote doesn't load in RN Image)
-      let displayUrl: string | null = null;
-      try {
-        const dl = await downloadRemoteToLocal(fileUrl);
-        if (dl) {
-          displayUrl = dl; // file://... or local path
-        } else {
-          displayUrl = fileUrl; // fallback to remote
+        // Ensure family tree exists on backend
+        let currentFamilyTreeId = familyTreeId;
+        if (!currentFamilyTreeId) {
+          try {
+            const trees = await API.getFamilyTrees();
+            if (trees && trees.length > 0) {
+              currentFamilyTreeId = trees[0].id;
+              setFamilyTreeId(currentFamilyTreeId);
+            } else {
+              // Create new family tree
+              const newTree = await API.createFamilyTree({
+                name: 'Gia đình của tôi',
+                description: 'Cây gia phả gia đình',
+                isPrivate: true,
+              });
+              currentFamilyTreeId = newTree.familyTree?.id || newTree.id;
+              setFamilyTreeId(currentFamilyTreeId);
+            }
+          } catch (treeError) {
+            console.warn('Failed to get/create family tree:', treeError);
+          }
         }
-      } catch (e) {
-        displayUrl = fileUrl;
-      }
-      console.log('📌 File URL received from server:', fileUrl);
-      console.log('📌 Display URL used in app (may be local):', displayUrl);
 
-      if (!memberId) {
-        // when adding a new member, return displayUrl so modal can set avatar field
-        return displayUrl || fileUrl;
-      }
-
-      // Save URL into member albums/avatar (prefer storing the remote canonical URL but set avatar to displayUrl for immediate UI)
-      const nextMembers = familyMembers.map(m => {
-        if (m.id !== memberId) return m;
-        const existingAlbums = Array.isArray(m.albums) ? [...m.albums] : [];
-        // prefer storing remote canonical URL into albums list if not present
-        if (!existingAlbums.includes(fileUrl)) existingAlbums.push(fileUrl);
-        if (mode === 'avatar') {
-          // set avatar to display url (local path) so RN Image can display immediately
-          return { ...m, avatar: displayUrl || fileUrl, albums: existingAlbums };
-        } else {
-          return { ...m, albums: existingAlbums };
+        // Ensure member exists on backend
+        const member = familyMembers.find(m => m.id === memberId);
+        if (member && currentFamilyTreeId) {
+          try {
+            // Try to get member from backend
+            await API.getFamilyMemberById(memberId);
+          } catch (memberError: any) {
+            // Member doesn't exist on backend, create it
+            if (memberError?.response?.status === 404) {
+              try {
+                await API.addFamilyMember(currentFamilyTreeId, {
+                  name: member.name,
+                  gender: member.gender || 'male',
+                  birthDate: member.birthYear ? `${member.birthYear}-01-01` : undefined,
+                  deathDate: member.deathYear ? `${member.deathYear}-01-01` : undefined,
+                  biography: member.biography,
+                  relationship: member.role,
+                  generation: member.generation || 1,
+                  parentId: member.fatherId || member.motherId || undefined,
+                });
+                console.log('✅ Created member on backend:', member.name);
+              } catch (createError) {
+                console.warn('Failed to create member on backend:', createError);
+              }
+            }
+          }
         }
-      });
 
-      setFamilyMembers(nextMembers);
-      const fresh = nextMembers.find(mm => mm.id === memberId) || null;
-      setSelectedMember(fresh);
-      try {
+        // Create FormData for upload
+        const formData = new FormData();
+        formData.append('file', {
+          uri: Platform.OS === 'ios' ? uri.replace('file://', '') : uri,
+          type: asset.type || 'image/jpeg',
+          name: asset.fileName || `image_${Date.now()}.jpg`,
+        } as any);
+        formData.append('title', mode === 'avatar' ? 'Ảnh đại diện' : 'Ảnh album');
+
+        // Upload to backend API
+        const uploadResult = await API.uploadMediaForMember(memberId, formData);
+        const mediaUrl = uploadResult?.media?.url;
+
+        if (!mediaUrl) {
+          Alert.alert('Lỗi', 'Upload thất bại');
+          return null;
+        }
+
+        console.log('✅ Uploaded image:', mediaUrl);
+
+        // Update member data
+        const nextMembers = familyMembers.map(m => {
+          if (m.id !== memberId) return m;
+          const existingAlbums = Array.isArray((m as any).albums) ? [...(m as any).albums] : [];
+          if (!existingAlbums.includes(mediaUrl)) existingAlbums.push(mediaUrl);
+          
+          if (mode === 'avatar') {
+            return { ...m, avatar: mediaUrl, albums: existingAlbums } as any;
+          } else {
+            return { ...m, albums: existingAlbums } as any;
+          }
+        });
+
+        setFamilyMembers(nextMembers);
+        const fresh = nextMembers.find(mm => mm.id === memberId) || null;
+        setSelectedMember(fresh);
+
+        // Save to AsyncStorage
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(nextMembers));
         DeviceEventEmitter.emit('giaPhaUpdated');
-      } catch (e) {
-        console.warn('persist family (pickImage) error', e);
-      }
 
-      return displayUrl || fileUrl;
+        return mediaUrl;
+      } catch (uploadError: any) {
+        console.error('Upload error:', uploadError);
+        Alert.alert('Lỗi upload', uploadError?.response?.data?.message || uploadError?.response?.data?.error || 'Không thể upload ảnh');
+        return null;
+      }
     } catch (e) {
       console.warn('pickImage error', e);
       Alert.alert('Lỗi', 'Không thể chọn ảnh');
@@ -1002,15 +1022,46 @@ const GiaPhaScreen: React.FC = () => {
     }
   };
 
-  // When user taps a node: center on node, then open detail modal
-  const onPressNode = (member: FamilyMember) => {
+  // When user taps a node: center on node, load media from backend, then open detail modal
+  const onPressNode = async (member: FamilyMember) => {
     if (!member) return;
     centerOnNode(member.id, 1.6);
-    setTimeout(() => {
-      const freshest = familyMembers.find(m => m.id === member.id) || member;
-      setSelectedMember(freshest);
+    
+    try {
+      // Try to load media from backend API
+      const mediaList = await API.getMemberMedia(member.id);
+      console.log('📸 Loaded media for member:', member.name, mediaList);
+      
+      // Update member with loaded media
+      const imageMedia = mediaList.filter((m: any) => m.type === 'image');
+      const audioMedia = mediaList.filter((m: any) => m.type === 'audio');
+      const albums = imageMedia.map((m: any) => m.url);
+      const audioNotes = audioMedia.map((m: any) => m.url);
+      
+      // Find member and update with backend data
+      const updatedMember = {
+        ...member,
+        albums: albums.length > 0 ? albums : ((member as any).albums || []),
+        audioNotes: audioNotes.length > 0 ? audioNotes : ((member as any).audioNotes || []),
+      } as any;
+      
+      setSelectedMember(updatedMember);
       setShowMemberDetail(true);
-    }, 100);
+    } catch (error: any) {
+      // If 404, member doesn't exist on backend yet - that's OK, show local data
+      if (error?.response?.status === 404) {
+        console.log('ℹ️ Member not yet on backend, showing local data');
+        const freshest = familyMembers.find(m => m.id === member.id) || member;
+        setSelectedMember(freshest);
+        setShowMemberDetail(true);
+      } else {
+        console.warn('Failed to load media from backend:', error);
+        // Fallback to local data for other errors
+        const freshest = familyMembers.find(m => m.id === member.id) || member;
+        setSelectedMember(freshest);
+        setShowMemberDetail(true);
+      }
+    }
   };
 
   // Member CRUD + other handlers (unchanged logic) ...

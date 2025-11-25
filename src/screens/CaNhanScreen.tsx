@@ -13,6 +13,8 @@ import {
   StyleSheet,
   TextInput,
   ActivityIndicator,
+  Platform,
+  Image,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { globalStyles } from '../styles/globalStyles';
@@ -22,6 +24,9 @@ import TopUpScreen from './TopUpScreen';
 import StoreSelectionScreen from './DeXuatNhaBanHangScreen';
 import axios from 'axios';
 import API from '../api';
+import { launchImageLibrary } from 'react-native-image-picker';
+import RNFS from 'react-native-fs';
+import { PermissionsAndroid } from 'react-native';
 
 type SavedPrayer = {
   title: string;
@@ -30,6 +35,7 @@ type SavedPrayer = {
 
 type MemoryFolder = {
   id: string;
+  backendId?: number; // Backend album ID
   name: string;
   icon: string;
   createdAt: string;
@@ -38,6 +44,7 @@ type MemoryFolder = {
 
 type MemoryItem = {
   id: string;
+  backendId?: number; // Backend media ID
   type: 'image' | 'audio' | 'text';
   content: string; // URL for image/audio, text content for text
   title?: string;
@@ -145,6 +152,10 @@ const CaNhanScreen: React.FC = () => {
   const [showPrayerLibraryModal, setShowPrayerLibraryModal] = useState<boolean>(false);
   const [prayerLibrary, setPrayerLibrary] = useState<any[]>([]);
   const [loadingPrayers, setLoadingPrayers] = useState<boolean>(false);
+
+  // Audio recording - temporarily disabled, will use simple voice recording
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [recordingPath, setRecordingPath] = useState<string | null>(null);
 
   useEffect(() => {
     loadUserAndPrayers();
@@ -299,9 +310,43 @@ const CaNhanScreen: React.FC = () => {
     }
   };
 
-  // Load memory folders
+  // Load memory folders - prioritize backend data
   const loadMemoryFolders = async () => {
     try {
+      const token = await AsyncStorage.getItem('user_token');
+      if (token) {
+        try {
+          // Try to load from backend first
+          const remoteAlbums = await API.getAlbums();
+          if (Array.isArray(remoteAlbums)) {
+            // Map backend albums to local folder format
+            const mappedFolders: MemoryFolder[] = remoteAlbums.map((album: any) => ({
+              id: `album-${album.id}`,
+              backendId: album.id, // Store backend ID for future operations
+              name: album.name,
+              icon: '📁', // Default icon, can be enhanced later
+              createdAt: album.createdAt,
+              items: (album.media || []).map((media: any) => ({
+                id: `media-${media.id}`,
+                backendId: media.id,
+                type: media.type === 'text' ? 'text' : media.type === 'audio' ? 'audio' : 'image',
+                content: media.type === 'text' ? media.textContent : media.url,
+                title: media.title,
+                createdAt: media.createdAt,
+              })),
+            }));
+            setMemoryFolders(mappedFolders);
+            // Cache to local storage
+            await AsyncStorage.setItem(MEMORY_FOLDERS_KEY, JSON.stringify(mappedFolders));
+            console.log('[CaNhanScreen] Loaded', mappedFolders.length, 'albums from backend');
+            return;
+          }
+        } catch (err) {
+          console.warn('[CaNhanScreen] Failed to load albums from backend, using local cache', err);
+        }
+      }
+
+      // Fallback to local storage
       const data = await AsyncStorage.getItem(MEMORY_FOLDERS_KEY);
       if (data) {
         const folders = JSON.parse(data);
@@ -479,37 +524,53 @@ const CaNhanScreen: React.FC = () => {
     );
   };
 
-  // Create new folder
+  // Create new folder - sync with backend
   const createFolder = async () => {
     if (!newFolderName.trim()) {
       Alert.alert('Lỗi', 'Vui lòng nhập tên thư mục');
       return;
     }
 
-    const newFolder: MemoryFolder = {
-      id: `folder-${Date.now()}`,
-      name: newFolderName.trim(),
-      icon: newFolderIcon,
-      createdAt: new Date().toISOString(),
-      items: [],
-    };
+    const token = await AsyncStorage.getItem('user_token');
+    if (!token) {
+      Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để tạo thư mục');
+      return;
+    }
 
-    const updated = [newFolder, ...memoryFolders];
-    setMemoryFolders(updated);
-    
     try {
+      // Create album on backend
+      const result = await API.createAlbum({
+        name: newFolderName.trim(),
+        description: '',
+        isPrivate: true,
+      });
+
+      const backendAlbum = result.album || result;
+
+      const newFolder: MemoryFolder = {
+        id: `album-${backendAlbum.id}`,
+        backendId: backendAlbum.id,
+        name: newFolderName.trim(),
+        icon: newFolderIcon,
+        createdAt: new Date().toISOString(),
+        items: [],
+      };
+
+      const updated = [newFolder, ...memoryFolders];
+      setMemoryFolders(updated);
+      
       await AsyncStorage.setItem(MEMORY_FOLDERS_KEY, JSON.stringify(updated));
       setShowCreateFolderModal(false);
       setNewFolderName('');
       setNewFolderIcon('📁');
-      Alert.alert('Thành công', `Đã tạo thư mục "${newFolder.name}"`);
+      setNotify({ visible: true, message: `Đã tạo thư mục "${newFolder.name}"`, type: 'success' });
     } catch (e) {
-      console.warn('Error saving folder:', e);
-      Alert.alert('Lỗi', 'Không thể lưu thư mục');
+      console.warn('Error creating folder:', e);
+      Alert.alert('Lỗi', 'Không thể tạo thư mục. Vui lòng thử lại.');
     }
   };
 
-  // Delete folder
+  // Delete folder - sync with backend
   const deleteFolder = async (folderId: string) => {
     Alert.alert('Xác nhận xóa', 'Bạn có chắc muốn xóa thư mục này?', [
       { text: 'Hủy', style: 'cancel' },
@@ -517,6 +578,18 @@ const CaNhanScreen: React.FC = () => {
         text: 'Xóa',
         style: 'destructive',
         onPress: async () => {
+          const folder = memoryFolders.find((f) => f.id === folderId);
+          
+          // Delete from backend if has backendId
+          if (folder?.backendId) {
+            try {
+              await API.deleteAlbum(folder.backendId);
+              console.log('[CaNhanScreen] Deleted album from backend:', folder.backendId);
+            } catch (err) {
+              console.warn('[CaNhanScreen] Failed to delete album from backend:', err);
+            }
+          }
+
           const updated = memoryFolders.filter((f) => f.id !== folderId);
           setMemoryFolders(updated);
           try {
@@ -527,6 +600,246 @@ const CaNhanScreen: React.FC = () => {
         },
       },
     ]);
+  };
+
+  // Upload image to album
+  const uploadImageToAlbum = async (folder: MemoryFolder) => {
+    if (!folder.backendId) {
+      Alert.alert('Lỗi', 'Thư mục này chưa được đồng bộ với server');
+      return;
+    }
+
+    const token = await AsyncStorage.getItem('user_token');
+    if (!token) {
+      Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để upload ảnh');
+      return;
+    }
+
+    try {
+      const result = await launchImageLibrary({
+        mediaType: 'photo',
+        quality: 0.8,
+      });
+
+      if (result.didCancel) {
+        console.log('[CaNhanScreen] User cancelled image picker');
+        return;
+      }
+
+      if (!result.assets || result.assets.length === 0) {
+        Alert.alert('Lỗi', 'Không thể chọn ảnh');
+        return;
+      }
+
+      const asset = result.assets[0];
+      if (!asset.uri) {
+        Alert.alert('Lỗi', 'Ảnh không hợp lệ');
+        return;
+      }
+
+      // Show loading
+      setNotify({ visible: true, message: 'Đang upload ảnh...', type: 'success' });
+
+      // Create FormData
+      const formData = new FormData();
+      formData.append('file', {
+        uri: Platform.OS === 'ios' ? asset.uri.replace('file://', '') : asset.uri,
+        type: asset.type || 'image/jpeg',
+        name: asset.fileName || `image_${Date.now()}.jpg`,
+      } as any);
+      formData.append('title', 'Ảnh từ album');
+
+      // Upload to backend
+      const uploadResult = await API.uploadMediaToAlbum(folder.backendId, formData);
+      const media = uploadResult.media || uploadResult;
+
+      console.log('[CaNhanScreen] Upload success:', media.url);
+
+      // Add to local state
+      const newItem: MemoryItem = {
+        id: `media-${media.id}`,
+        backendId: media.id,
+        type: 'image',
+        content: media.url,
+        title: media.title,
+        createdAt: media.createdAt || new Date().toISOString(),
+      };
+
+      const updatedFolders = memoryFolders.map((f) => {
+        if (f.id === folder.id) {
+          return { ...f, items: [...f.items, newItem] };
+        }
+        return f;
+      });
+
+      setMemoryFolders(updatedFolders);
+      await AsyncStorage.setItem(MEMORY_FOLDERS_KEY, JSON.stringify(updatedFolders));
+
+      // Update selected folder if open
+      if (selectedFolder?.id === folder.id) {
+        setSelectedFolder({ ...selectedFolder, items: [...selectedFolder.items, newItem] });
+      }
+
+      setNotify({ visible: true, message: '✅ Đã upload ảnh', type: 'success' });
+    } catch (err) {
+      console.warn('[CaNhanScreen] Upload image error:', err);
+      Alert.alert('Lỗi', 'Không thể upload ảnh. Vui lòng thử lại.');
+      setNotify({ visible: true, message: 'Upload thất bại', type: 'error' });
+    }
+  };
+
+  // Add text note to album
+  const addTextNoteToAlbum = async (folder: MemoryFolder) => {
+    if (!folder.backendId) {
+      Alert.alert('Lỗi', 'Thư mục này chưa được đồng bộ với server');
+      return;
+    }
+
+    const token = await AsyncStorage.getItem('user_token');
+    if (!token) {
+      Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để thêm ghi chú');
+      return;
+    }
+
+    Alert.prompt(
+      'Thêm ghi chú',
+      'Nhập nội dung ghi chú:',
+      async (text) => {
+        if (!text || !text.trim()) return;
+
+        try {
+          const result = await API.createTextNoteInAlbum(folder.backendId!, {
+            title: 'Ghi chú',
+            textContent: text.trim(),
+          });
+
+          const media = result.media || result;
+
+          const newItem: MemoryItem = {
+            id: `media-${media.id}`,
+            backendId: media.id,
+            type: 'text',
+            content: media.textContent,
+            title: media.title,
+            createdAt: media.createdAt || new Date().toISOString(),
+          };
+
+          const updatedFolders = memoryFolders.map((f) => {
+            if (f.id === folder.id) {
+              return { ...f, items: [...f.items, newItem] };
+            }
+            return f;
+          });
+
+          setMemoryFolders(updatedFolders);
+          await AsyncStorage.setItem(MEMORY_FOLDERS_KEY, JSON.stringify(updatedFolders));
+
+          if (selectedFolder?.id === folder.id) {
+            setSelectedFolder({ ...selectedFolder, items: [...selectedFolder.items, newItem] });
+          }
+
+          setNotify({ visible: true, message: '✅ Đã thêm ghi chú', type: 'success' });
+        } catch (err) {
+          console.warn('[CaNhanScreen] Add text note error:', err);
+          Alert.alert('Lỗi', 'Không thể thêm ghi chú');
+        }
+      },
+      'plain-text'
+    );
+  };
+
+  // Upload audio file to album (simplified - pick from library)
+  const uploadAudioToAlbum = async (folder: MemoryFolder) => {
+    if (!folder.backendId) {
+      Alert.alert('Lỗi', 'Thư mục này chưa được đồng bộ với server');
+      return;
+    }
+
+    const token = await AsyncStorage.getItem('user_token');
+    if (!token) {
+      Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để upload audio');
+      return;
+    }
+
+    try {
+      // Use image picker to pick audio/video files
+      const result = await launchImageLibrary({
+        mediaType: 'mixed', // Allow both audio and video
+        quality: 0.8,
+      });
+
+      if (result.didCancel) {
+        console.log('[CaNhanScreen] User cancelled audio picker');
+        return;
+      }
+
+      if (!result.assets || result.assets.length === 0) {
+        Alert.alert('Lỗi', 'Không thể chọn file');
+        return;
+      }
+
+      const asset = result.assets[0];
+      if (!asset.uri) {
+        Alert.alert('Lỗi', 'File không hợp lệ');
+        return;
+      }
+
+      // Check if it's audio or video
+      const isAudio = asset.type?.startsWith('audio') || asset.fileName?.match(/\.(mp3|m4a|wav|ogg|aac)$/i);
+      const isVideo = asset.type?.startsWith('video') || asset.fileName?.match(/\.(mp4|mov|avi)$/i);
+
+      if (!isAudio && !isVideo) {
+        Alert.alert('Lỗi', 'Vui lòng chọn file audio hoặc video');
+        return;
+      }
+
+      setNotify({ visible: true, message: 'Đang upload...', type: 'success' });
+
+      // Create FormData
+      const formData = new FormData();
+      formData.append('file', {
+        uri: Platform.OS === 'ios' ? asset.uri.replace('file://', '') : asset.uri,
+        type: asset.type || (isAudio ? 'audio/mpeg' : 'video/mp4'),
+        name: asset.fileName || `${isAudio ? 'audio' : 'video'}_${Date.now()}.${isAudio ? 'mp3' : 'mp4'}`,
+      } as any);
+      formData.append('title', isAudio ? 'File audio' : 'Video');
+
+      // Upload to backend
+      const uploadResult = await API.uploadMediaToAlbum(folder.backendId, formData);
+      const media = uploadResult.media || uploadResult;
+
+      console.log('[CaNhanScreen] Media uploaded:', media.url);
+
+      // Add to local state
+      const newItem: MemoryItem = {
+        id: `media-${media.id}`,
+        backendId: media.id,
+        type: isAudio ? 'audio' : 'image', // Treat video as image for now
+        content: media.url,
+        title: media.title,
+        createdAt: media.createdAt || new Date().toISOString(),
+      };
+
+      const updatedFolders = memoryFolders.map((f) => {
+        if (f.id === folder.id) {
+          return { ...f, items: [...f.items, newItem] };
+        }
+        return f;
+      });
+
+      setMemoryFolders(updatedFolders);
+      await AsyncStorage.setItem(MEMORY_FOLDERS_KEY, JSON.stringify(updatedFolders));
+
+      if (selectedFolder?.id === folder.id) {
+        setSelectedFolder({ ...selectedFolder, items: [...selectedFolder.items, newItem] });
+      }
+
+      setNotify({ visible: true, message: '✅ Đã upload thành công', type: 'success' });
+    } catch (err) {
+      console.warn('[CaNhanScreen] Upload audio error:', err);
+      Alert.alert('Lỗi', 'Không thể upload file. Vui lòng thử lại.');
+      setNotify({ visible: true, message: 'Upload thất bại', type: 'error' });
+    }
   };
 
   const handleTxUpdate = async (tx: any) => {
@@ -1164,21 +1477,21 @@ const CaNhanScreen: React.FC = () => {
               <View style={{ flexDirection: 'row', gap: 12, marginBottom: 16 }}>
                 <TouchableOpacity
                   style={{ flex: 1, backgroundColor: PRIMARY, padding: 14, borderRadius: 8, alignItems: 'center' }}
-                  onPress={() => Alert.alert('Thêm ảnh', 'Tính năng upload ảnh sẽ được thêm')}
+                  onPress={() => uploadImageToAlbum(selectedFolder)}
                 >
                   <Text style={{ color: '#fff', fontWeight: '700' }}>📷 Thêm ảnh</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={{ flex: 1, backgroundColor: GOLD, padding: 14, borderRadius: 8, alignItems: 'center' }}
-                  onPress={() => Alert.alert('Ghi âm', 'Tính năng ghi âm sẽ được thêm')}
+                  onPress={() => uploadAudioToAlbum(selectedFolder)}
                 >
-                  <Text style={{ color: '#fff', fontWeight: '700' }}>🎤 Ghi âm</Text>
+                  <Text style={{ color: '#fff', fontWeight: '700' }}>🎵 Thêm Audio</Text>
                 </TouchableOpacity>
               </View>
 
               <TouchableOpacity
                 style={{ backgroundColor: '#fff', padding: 14, borderRadius: 8, alignItems: 'center', marginBottom: 16 }}
-                onPress={() => Alert.alert('Thêm văn bản', 'Tính năng thêm văn bản sẽ được thêm')}
+                onPress={() => addTextNoteToAlbum(selectedFolder)}
               >
                 <Text style={{ color: PRIMARY, fontWeight: '700' }}>📝 Thêm văn bản</Text>
               </TouchableOpacity>
@@ -1202,7 +1515,7 @@ const CaNhanScreen: React.FC = () => {
                         shadowRadius: 8,
                       }}
                     >
-                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
                         <Text style={{ fontSize: 24, marginRight: 12 }}>
                           {item.type === 'image' ? '📷' : item.type === 'audio' ? '🎤' : '📝'}
                         </Text>
@@ -1213,6 +1526,35 @@ const CaNhanScreen: React.FC = () => {
                           </Text>
                         </View>
                       </View>
+                      
+                      {/* Display content based on type */}
+                      {item.type === 'image' && item.content && (
+                        <Image
+                          source={{ uri: item.content }}
+                          style={{
+                            width: '100%',
+                            height: 200,
+                            borderRadius: 8,
+                            backgroundColor: '#f3f4f6',
+                          }}
+                          resizeMode="cover"
+                        />
+                      )}
+                      
+                      {item.type === 'text' && item.content && (
+                        <View style={{ backgroundColor: BEIGE, padding: 12, borderRadius: 8, marginTop: 8 }}>
+                          <Text style={{ color: '#374151', lineHeight: 20 }}>{item.content}</Text>
+                        </View>
+                      )}
+                      
+                      {item.type === 'audio' && item.content && (
+                        <View style={{ backgroundColor: '#f3f4f6', padding: 12, borderRadius: 8, marginTop: 8 }}>
+                          <Text style={{ fontSize: 12, color: '#6b7280' }}>🎵 Audio file</Text>
+                          <Text style={{ fontSize: 11, color: '#9ca3af', marginTop: 4 }} numberOfLines={1}>
+                            {item.content}
+                          </Text>
+                        </View>
+                      )}
                     </View>
                   ))}
                 </View>
