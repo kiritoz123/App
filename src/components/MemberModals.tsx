@@ -1245,15 +1245,10 @@ const MemberModals: React.FC<Props> = (props) => {
 
                   <View style={sharedStyles.detailSection}>
                     <View style={sharedStyles.detailSectionHeader}>
-                      <Text style={sharedStyles.detailSectionTitle}>Kỷ niệm & Album</Text>
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
-                        <TouchableOpacity style={[sharedStyles.addSmallButton, { backgroundColor: '#ef4444' }]} onPress={handleAddImageToAlbum}>
-                          <Text style={sharedStyles.addSmallButtonText}>📸 Chọn ảnh mới</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={sharedStyles.addSmallButton} onPress={() => requestOpenMemorial()}>
-                          <Text style={sharedStyles.addSmallButtonText}>+ Thêm</Text>
-                        </TouchableOpacity>
-                      </View>
+                      <Text style={sharedStyles.detailSectionTitle}>Album ảnh</Text>
+                      <TouchableOpacity style={[sharedStyles.addSmallButton, { backgroundColor: '#ef4444' }]} onPress={handleAddImageToAlbum}>
+                        <Text style={sharedStyles.addSmallButtonText}>📸 Chọn ảnh mới</Text>
+                      </TouchableOpacity>
                     </View>
 
                     {isUploadingImage && (
@@ -1262,6 +1257,47 @@ const MemberModals: React.FC<Props> = (props) => {
                         <Text style={{ marginTop: 5, color: '#6b7280' }}>Đang tải ảnh...</Text>
                       </View>
                     )}
+
+                    {/* Display albums from backend (array of objects with uri) */}
+                    {Array.isArray((selectedMember as any).albums) && (selectedMember as any).albums.length > 0 ? (
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+                        {(selectedMember as any).albums.map((album: any, index: number) => {
+                          const imageUri = typeof album === 'string' ? album : (album.uri || album.url);
+                          return (
+                            <View key={index} style={{ marginRight: 10 }}>
+                              <Image
+                                source={{ uri: safeImageUri(imageUri) }}
+                                style={{
+                                  width: 120,
+                                  height: 120,
+                                  borderRadius: 12,
+                                }}
+                                resizeMode="cover"
+                              />
+                              {album.description && typeof album.description === 'string' && (
+                                <Text style={{ marginTop: 4, fontSize: 12, color: '#6b7280', textAlign: 'center' }} numberOfLines={1}>
+                                  {album.description}
+                                </Text>
+                              )}
+                            </View>
+                          );
+                        })}
+                      </ScrollView>
+                    ) : (
+                      <View style={sharedStyles.emptyBox}>
+                        <Text style={sharedStyles.emptyBoxIcon}>🖼️</Text>
+                        <Text style={sharedStyles.emptyBoxText}>Chưa có ảnh album</Text>
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={sharedStyles.detailSection}>
+                    <View style={sharedStyles.detailSectionHeader}>
+                      <Text style={sharedStyles.detailSectionTitle}>Kỷ niệm</Text>
+                      <TouchableOpacity style={sharedStyles.addSmallButton} onPress={() => requestOpenMemorial()}>
+                        <Text style={sharedStyles.addSmallButtonText}>+ Thêm</Text>
+                      </TouchableOpacity>
+                    </View>
 
                     {imageMemorials.length > 0 ? (
                       <FlatList

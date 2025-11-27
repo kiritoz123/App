@@ -20,7 +20,10 @@ interface Message {
   text: string;
   from: 'user' | 'bot';
   createdAt: number;
+  isLoading?: boolean;
 }
+
+const API_URL = 'https://7c9c4bf2554a.ngrok-free.app/chat';
 
 interface ChatBotProps {
   primaryColor?: string;
@@ -169,9 +172,11 @@ const ChatBot: React.FC<ChatBotProps> = ({
     }
   };
 
-  const sendMessage = () => {
+  const sendMessage = async () => {
     const text = input.trim();
     if (!text) return;
+    
+    // Add user message
     const newMsg: Message = {
       id: `user-${Date.now()}`,
       text,
@@ -182,25 +187,63 @@ const ChatBot: React.FC<ChatBotProps> = ({
     setInput('');
     Keyboard.dismiss();
 
-    setTimeout(() => {
-      const reply: Message = {
-        id: `bot-${Date.now()}`,
-        text: generateBotReply(text),
-        from: 'bot',
-        createdAt: Date.now(),
-      };
-      setMessages((prev) => [...prev, reply]);
-    }, 700);
-  };
+    // Add loading message
+    const loadingId = `bot-loading-${Date.now()}`;
+    const loadingMsg: Message = {
+      id: loadingId,
+      text: '...',
+      from: 'bot',
+      createdAt: Date.now(),
+      isLoading: true,
+    };
+    setMessages((prev) => [...prev, loadingMsg]);
 
-  const generateBotReply = (userText: string) => {
-    if (/xin chào|hi|hello/i.test(userText)) {
-      return 'Chào bạn! Mình có thể giúp gì cho bạn hôm nay?';
+    try {
+      // Call API
+      const response = await fetch(API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ q: text }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Network response was not ok');
+      }
+
+      const data = await response.json();
+      const answer = data.answer || 'Xin lỗi, mình không nhận được câu trả lời.';
+
+      // Replace loading message with actual response
+      setMessages((prev) => 
+        prev.map((msg) => 
+          msg.id === loadingId 
+            ? { ...msg, text: answer, isLoading: false }
+            : msg
+        )
+      );
+    } catch (error) {
+      console.error('Chat API error:', error);
+      
+      // Error responses - random natural reply
+      const errorReplies = [
+        'Ơ, có vẻ mình bị lỗi rồi. Bạn thử hỏi lại được không?',
+        'Xin lỗi nha, mình đang bị lag một chút. Hỏi lại câu khác đi bạn!',
+        'Dạ, mình không kết nối được với server. Thử lại sau nhé!',
+        'Ối, có lỗi xảy ra rồi. Bạn thử refresh lại xem sao?',
+        'Hmm, mình đang gặp chút vấn đề kỹ thuật. Bạn chờ một lát nhé!',
+      ];
+      const randomError = errorReplies[Math.floor(Math.random() * errorReplies.length)];
+
+      setMessages((prev) => 
+        prev.map((msg) => 
+          msg.id === loadingId 
+            ? { ...msg, text: randomError, isLoading: false }
+            : msg
+        )
+      );
     }
-    if (/hẹn|lịch/i.test(userText)) {
-      return 'Bạn muốn xem lịch nào?';
-    }
-    return `Bạn đã gửi: "${userText}". (Đây là phản hồi mẫu — tích hợp backend để thông minh hơn)`;
   };
 
   // animated styles for thin bar -> icon pull effect
@@ -251,10 +294,14 @@ const ChatBot: React.FC<ChatBotProps> = ({
             >
               {messages.map((m) => (
                 <View key={m.id} style={[styles.messageBubble, m.from === 'user' ? styles.userBubble : styles.botBubble]}>
-                  <Text style={m.from === 'user' ? styles.userText : styles.botText}>{m.text}</Text>
-                  <Text style={styles.timeText}>
-                    {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  <Text style={m.from === 'user' ? styles.userText : styles.botText}>
+                    {m.isLoading ? '...' : m.text}
                   </Text>
+                  {!m.isLoading && (
+                    <Text style={styles.timeText}>
+                      {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </Text>
+                  )}
                 </View>
               ))}
             </ScrollView>

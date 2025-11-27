@@ -51,13 +51,34 @@ export const LoginScreen: React.FC<LoginProps> = ({
       
       // Check if login successful - API may return token directly or in success field
       if (data && (data.token || data.success)) {
-        // Save token from login response
         const token = data.token;
-        setLoginToken(token);
         
-        // Login successful, now send OTP
+        // DEBUG: Show token (remove this after testing)
+        console.log('[LoginScreen] ✅ Token received:', token ? `${token.substring(0, 20)}...` : 'null');
+        
+        // ===== TEMPORARY: OTP DISABLED - Direct login =====
+        // Khi cần bật lại OTP, uncomment dòng dưới và comment phần direct login
+        // setLoginToken(token);
+        // setLoading(false);
+        // await sendOTP(email.trim());
+        
+        // Direct login without OTP (temporary)
+        await AsyncStorage.setItem('user_token', token);
+        
+        try {
+          const userRes = await API.getUserProfile(token);
+          console.log('[LoginScreen] User profile:', JSON.stringify(userRes, null, 2));
+          if (userRes) {
+            await AsyncStorage.setItem('user', JSON.stringify(userRes));
+          }
+        } catch (err) {
+          console.warn('Failed to fetch user profile:', err);
+        }
+        
+        DeviceEventEmitter.emit && DeviceEventEmitter.emit('userUpdated');
         setLoading(false);
-        await sendOTP(email.trim());
+        onLoginSuccess && onLoginSuccess();
+        // ===== END TEMPORARY =====
       } else {
         setLoading(false);
         Alert.alert('Đăng nhập thất bại', data?.message || 'Email hoặc mật khẩu không đúng.');

@@ -573,11 +573,7 @@ const ThongTinScreen = ({ onNavigate }) => {
           </TouchableOpacity>
         </View>
 
-        <View style={{ paddingHorizontal: 4, marginTop: 8 }}>
-          <TouchableOpacity onPress={() => setNotifVisible(true)} style={{ backgroundColor: PRIMARY, paddingVertical: 10, borderRadius: 12, alignItems: 'center' }}>
-            <Text style={{ color: '#fff', fontWeight: '700' }}>Hiển thị thông báo mẫu</Text>
-          </TouchableOpacity>
-        </View>
+
 
         <View style={{ height: 24 }} />
       </ScrollView>
@@ -613,7 +609,7 @@ const localStyles = StyleSheet.create({
   },
   slideOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.24)',
+    backgroundColor: 'rgba(0,0,0,0.1)',
   },
   slideTextWrap: {
     padding: 16,

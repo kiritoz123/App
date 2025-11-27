@@ -12,6 +12,8 @@ import {
   Alert,
   ActivityIndicator,
   useWindowDimensions,
+  ImageBackground,
+  Platform,
 } from 'react-native';
 import RenderHtml from 'react-native-render-html';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -25,6 +27,9 @@ const GOLD = '#FBB03B';
 
 const BALANCE_KEY = '@wallet_balance';
 const SAVED_PRAYERS_KEY = '@saved_prayers';
+
+// Prayer background image
+const PRAYER_BG = require('../assets/khan.png');
 
 const BookIcon = ({ size = 36, color = ACCENT }: any) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -41,33 +46,112 @@ const ModalContent = ({ viewModal, onClose }: any) => {
   const htmlContent = viewModal.content || '';
   
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>
-      <View style={styles.modalHeader}>
-        <Text style={styles.modalTitle}>{viewModal.title}</Text>
-        <TouchableOpacity onPress={onClose}>
-          <Text style={styles.closeIcon}>✕</Text>
-        </TouchableOpacity>
-      </View>
+    <ImageBackground 
+      source={PRAYER_BG}
+      style={{ flex: 1 }}
+      resizeMode="cover"
+    >
+      {/* Semi-transparent overlay for better text readability */}
+      <View style={{ 
+        flex: 1, 
+        backgroundColor: 'rgba(255, 248, 240, 0.85)' 
+      }}>
+        <SafeAreaView style={{ flex: 1 }}>
+          {/* Close button only */}
+          <View style={{ paddingTop: 16, paddingRight: 16, alignItems: 'flex-end' }}>
+            <TouchableOpacity 
+              onPress={onClose}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+                backgroundColor: 'rgba(255,255,255,0.9)',
+                justifyContent: 'center',
+                alignItems: 'center',
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.2,
+                shadowRadius: 4,
+                elevation: 4,
+              }}
+            >
+              <Text style={{ fontSize: 20, color: ACCENT, fontWeight: '600' }}>✕</Text>
+            </TouchableOpacity>
+          </View>
 
-      <ScrollView contentContainerStyle={{ padding: 16 }}>
-        <RenderHtml
-          contentWidth={width - 32}
-          source={{ html: htmlContent }}
-          tagsStyles={{
-            body: { color: '#374151', lineHeight: 22, fontSize: 15 },
-            p: { marginVertical: 8 },
-            h1: { color: '#111827', fontSize: 24, fontWeight: 'bold', marginVertical: 12 },
-            h2: { color: '#111827', fontSize: 20, fontWeight: 'bold', marginVertical: 10 },
-            h3: { color: '#111827', fontSize: 18, fontWeight: 'bold', marginVertical: 8 },
-            strong: { fontWeight: 'bold', color: '#111827' },
-            em: { fontStyle: 'italic' },
-            ul: { marginVertical: 8 },
-            ol: { marginVertical: 8 },
-            li: { marginVertical: 4 },
-          }}
-        />
-      </ScrollView>
-    </SafeAreaView>
+          <ScrollView 
+            contentContainerStyle={{ 
+              padding: 20,
+              paddingTop: 80,
+            }}
+            showsVerticalScrollIndicator={false}
+          >
+            {/* Content container with traditional paper style */}
+            <View style={{
+              backgroundColor: 'rgba(255, 255, 255, 0.75)',
+              borderRadius: 12,
+              padding: 16,
+              borderWidth: 1,
+              borderColor: 'rgba(224, 22, 61, 0.2)',
+            }}>
+              <RenderHtml
+                contentWidth={width - 72}
+                source={{ html: htmlContent }}
+                tagsStyles={{
+                  body: { 
+                    color: '#3B1E1E', 
+                    lineHeight: 26, 
+                    fontSize: 16,
+                    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
+                  },
+                  p: { 
+                    marginVertical: 10,
+                    textAlign: 'justify',
+                  },
+                  h1: { 
+                    color: ACCENT, 
+                    fontSize: 22, 
+                    fontWeight: 'bold', 
+                    marginVertical: 14,
+                    textAlign: 'center',
+                  },
+                  h2: { 
+                    color: ACCENT, 
+                    fontSize: 20, 
+                    fontWeight: 'bold', 
+                    marginVertical: 12,
+                    textAlign: 'center',
+                  },
+                  h3: { 
+                    color: '#5B3A3A', 
+                    fontSize: 18, 
+                    fontWeight: 'bold', 
+                    marginVertical: 10,
+                  },
+                  strong: { 
+                    fontWeight: 'bold', 
+                    color: ACCENT,
+                  },
+                  em: { 
+                    fontStyle: 'italic',
+                    color: '#5B3A3A',
+                  },
+                  ul: { marginVertical: 10 },
+                  ol: { marginVertical: 10 },
+                  li: { 
+                    marginVertical: 6,
+                    color: '#3B1E1E',
+                  },
+                }}
+              />
+            </View>
+            
+            {/* Bottom spacing */}
+            <View style={{ height: 20 }} />
+          </ScrollView>
+        </SafeAreaView>
+      </View>
+    </ImageBackground>
   );
 };
 
@@ -87,7 +171,7 @@ interface Props {
   categoryFilter?: string | null;
 }
 
-const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery, categoryFilter }) => {
+const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, onBack, initialQuery, categoryFilter }) => {
   const [balance, setBalance] = useState(0);
   const [saved, setSaved] = useState<any[]>([]);
   const [query, setQuery] = useState('');
@@ -323,6 +407,27 @@ const HuongDanLoiKhanScreen: React.FC<Props> = ({ onNavigate, initialQuery, cate
     <>
       <StatusBar barStyle="dark-content" backgroundColor={BEIGE} />
       <SafeAreaView style={[styles.safeArea, { backgroundColor: BEIGE }]}>
+        {/* Back button */}
+        {onBack && (
+          <View style={{ 
+            paddingHorizontal: 16, 
+            paddingTop: 12,
+            paddingBottom: 8,
+          }}>
+            <TouchableOpacity 
+              onPress={onBack}
+              style={{
+                width: 32,
+                height: 32,
+                justifyContent: 'center',
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 20, color: '#000' }}>←</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        
         <Header
           onAccountPress={() => onNavigate && onNavigate('account')}
           // keep header local search behavior: submit here updates query in this screen

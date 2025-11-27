@@ -122,48 +122,84 @@ const TreeCanvas: React.FC<Props> = ({
                 top: nodeY - NODE_HEIGHT / 2,
                 width: NODE_WIDTH,
                 height: NODE_HEIGHT,
-                alignItems: 'center',
-                justifyContent: 'center',
                 borderRadius: BORDER_RADIUS,
                 shadowColor: '#000',
-                shadowOffset: { width: 0, height: 2 },
-                shadowOpacity: 0.25,
-                shadowRadius: 3.84,
-                elevation: 5,
+                shadowOffset: { width: 0, height: 3 },
+                shadowOpacity: 0.3,
+                shadowRadius: 4.5,
+                elevation: 6,
                 borderWidth: 3,
                 borderColor: '#fff',
                 overflow: 'hidden',
+                backgroundColor: bgColor,
               },
-              { backgroundColor: bgColor },
               nodeStyles,
             ]}
           >
             {isUri(person.avatar) ? (
-              // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-              // @ts-ignore
-              <Image 
-                source={{ uri: person.avatar }} 
-                style={{ 
-                  width: 48, 
-                  height: 48, 
-                  borderRadius: 8, 
-                  marginBottom: 4 
-                }} 
-              />
+              <>
+                <Image 
+                  source={{ uri: person.avatar }} 
+                  style={StyleSheet.absoluteFill}
+                  resizeMode="cover"
+                />
+                {/* Gradient overlay for text readability */}
+                <View style={{
+                  position: 'absolute',
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  height: '50%',
+                  backgroundColor: 'rgba(0,0,0,0.4)',
+                }} />
+                <View style={{
+                  position: 'absolute',
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  padding: 4,
+                  paddingBottom: 6,
+                }}>
+                  <Text 
+                    style={[styles.name, { fontSize: 12 }]} 
+                    numberOfLines={1}
+                  >
+                    {person.name}
+                  </Text>
+                  {person.birthYear ? (
+                    <Text style={[styles.year, { fontSize: 10 }]}>
+                      {person.birthYear}
+                    </Text>
+                  ) : null}
+                </View>
+              </>
             ) : (
-              <Text style={[styles.emoji, { marginBottom: 4 }]}>
-                {person.avatar || (person.gender === 'male' ? '👨' : '👩')}
-              </Text>
+              <>
+                <Text style={[styles.emoji, { marginTop: 8 }]}>
+                  {person.avatar || (person.gender === 'male' ? '👨' : '👩')}
+                </Text>
+                <View style={{ 
+                  position: 'absolute',
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  padding: 4,
+                  paddingBottom: 6,
+                }}>
+                  <Text 
+                    style={[styles.name, { fontSize: 12 }]} 
+                    numberOfLines={1}
+                  >
+                    {person.name}
+                  </Text>
+                  {person.birthYear ? (
+                    <Text style={[styles.year, { fontSize: 10 }]}>
+                      {person.birthYear}
+                    </Text>
+                  ) : null}
+                </View>
+              </>
             )}
-            <Text 
-              style={[styles.name, { paddingHorizontal: 4 }]} 
-              numberOfLines={2}
-            >
-              {person.name}
-            </Text>
-            <Text style={[styles.year, { marginTop: 2 }]}>
-              {person.birthYear}
-            </Text>
           </TouchableOpacity>
         );
       })}
@@ -173,19 +209,26 @@ const TreeCanvas: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   emoji: { 
-    fontSize: 32, 
-    color: '#fff' 
+    fontSize: 40, 
+    color: '#fff',
+    textAlign: 'center',
   },
   name: { 
     color: '#fff', 
     fontWeight: '700', 
     textAlign: 'center',
-    fontSize: 13,
+    textShadowColor: 'rgba(0, 0, 0, 0.5)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
   },
   year: { 
     color: '#fff', 
-    opacity: 0.9,
-    fontSize: 11,
+    opacity: 0.95,
+    fontWeight: '500',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0, 0, 0, 0.5)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
   },
 });
 

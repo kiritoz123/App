@@ -253,15 +253,21 @@ const BlogScreen: React.FC = () => {
                     contentWidth={width - 32}
                     source={{ html: selectedBlog.htmlContent }}
                     tagsStyles={{
-                      body: { color: '#374151', fontSize: 15, lineHeight: 22 },
-                      p: { marginBottom: 12 },
-                      h1: { fontSize: 24, fontWeight: '900', color: '#0f172a', marginBottom: 12 },
-                      h2: { fontSize: 20, fontWeight: '800', color: '#0f172a', marginBottom: 10 },
-                      h3: { fontSize: 18, fontWeight: '700', color: '#0f172a', marginBottom: 8 },
+                      body: { color: '#374151', fontSize: 15, lineHeight: 22, margin: 0, padding: 0 },
+                      p: { margin: 0, marginBottom: 6 },
+                      h1: { fontSize: 24, fontWeight: '900', color: '#0f172a', margin: 0, marginTop: 8, marginBottom: 8 },
+                      h2: { fontSize: 20, fontWeight: '800', color: '#0f172a', margin: 0, marginTop: 6, marginBottom: 6 },
+                      h3: { fontSize: 18, fontWeight: '700', color: '#0f172a', margin: 0, marginTop: 6, marginBottom: 6 },
                       strong: { fontWeight: '700', color: '#0f172a' },
                       em: { fontStyle: 'italic' },
-                      img: { marginVertical: 12, borderRadius: 8 },
+                      img: { margin: 0, marginVertical: 8, borderRadius: 8 },
                       a: { color: PRIMARY, textDecorationLine: 'underline' },
+                      ul: { margin: 0, marginVertical: 4, paddingLeft: 16 },
+                      ol: { margin: 0, marginVertical: 4, paddingLeft: 16 },
+                      li: { margin: 0, marginBottom: 2 },
+                      blockquote: { margin: 0, marginVertical: 6, paddingLeft: 12, borderLeftWidth: 3, borderLeftColor: PRIMARY },
+                      div: { margin: 0 },
+                      span: { margin: 0 },
                     }}
                   />
                 ) : (
@@ -269,12 +275,7 @@ const BlogScreen: React.FC = () => {
                 )}
 
                 <View style={{ height: 40 }} />
-                <TouchableOpacity
-                  style={[globalStyles.addButton, { backgroundColor: PRIMARY }]}
-                  onPress={() => openExternal(selectedBlog)}
-                >
-                  <Text style={globalStyles.addButtonText}>Xem bài viết đầy đủ</Text>
-                </TouchableOpacity>
+
               </View>
             </ScrollView>
           )}

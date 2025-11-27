@@ -10,10 +10,12 @@ import {
   ActivityIndicator,
   Image,
   Dimensions,
+  useWindowDimensions,
 } from 'react-native';
 import { globalStyles } from '../styles/globalStyles';
 import Header from '../components/Header';
 import Svg, { Rect, Path } from 'react-native-svg';
+import RenderHtml from 'react-native-render-html';
 import API from '../api';
 
 const { width } = Dimensions.get('window');
@@ -56,6 +58,7 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
   const [loading, setLoading] = useState(true);
   const [imgLoading, setImgLoading] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const { width: contentWidth } = useWindowDimensions();
 
   useEffect(() => {
     let mounted = true;
@@ -173,7 +176,71 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
               <BookIcon color={GOLD} />
               <Text style={styles.sectionTitle}>Ý nghĩa</Text>
             </View>
-            <Text style={styles.description}>{holiday.description || `${title} là ngày lễ quan trọng.`}</Text>
+            {holiday.description && holiday.description.trim().startsWith('<') ? (
+              <RenderHtml
+                contentWidth={contentWidth - 64}
+                source={{ html: holiday.description }}
+                tagsStyles={{
+                  p: { 
+                    fontSize: 15, 
+                    color: '#374151', 
+                    lineHeight: 22,
+                    marginBottom: 12,
+                  },
+                  h1: { 
+                    fontSize: 20, 
+                    fontWeight: '700', 
+                    color: '#111827',
+                    marginBottom: 10,
+                  },
+                  h2: { 
+                    fontSize: 18, 
+                    fontWeight: '700', 
+                    color: '#111827',
+                    marginBottom: 8,
+                  },
+                  h3: { 
+                    fontSize: 16, 
+                    fontWeight: '600', 
+                    color: '#374151',
+                    marginBottom: 6,
+                  },
+                  ul: { 
+                    marginBottom: 12,
+                  },
+                  ol: { 
+                    marginBottom: 12,
+                  },
+                  li: { 
+                    fontSize: 15, 
+                    color: '#374151',
+                    lineHeight: 22,
+                    marginBottom: 6,
+                  },
+                  strong: { 
+                    fontWeight: '700',
+                    color: '#111827',
+                  },
+                  em: { 
+                    fontStyle: 'italic',
+                    color: '#6b7280',
+                  },
+                  a: {
+                    color: ACCENT,
+                    textDecorationLine: 'underline',
+                  },
+                }}
+                baseStyle={{
+                  fontSize: 15,
+                  color: '#374151',
+                  lineHeight: 22,
+                }}
+              />
+            ) : (
+              <Text style={styles.description}>
+                {holiday.description || `${title} là ngày lễ quan trọng.`}
+              </Text>
+            )}
           </View>
 
           <View style={styles.section}>
@@ -199,7 +266,7 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
           </View>
 
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Tài liệu & mẫu</Text>
+            <Text style={styles.sectionTitle}>Lời khấn mẫu</Text>
             <View style={styles.templateCard}>
               <View style={styles.templateLeft}>
                 <View style={styles.templateIcon}><BookIcon color={ACCENT} /></View>
@@ -217,18 +284,7 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
             </View>
           </View>
 
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Thầy cúng & dịch vụ</Text>
-            <View style={styles.storeCard}>
-              <View style={styles.storeImage}><Text style={styles.avatarText}>P</Text></View>
-              <View style={styles.storeInfo}>
-                <Text style={styles.storeName}>Cửa hàng lễ vật Hồng Phúc</Text>
-                <Text style={styles.storeDistance}>Cách 1.2 km</Text>
-                <Text style={styles.storeRating}>★ 4.8 (120)</Text>
-              </View>
-              <TouchableOpacity style={styles.directionButton}><Text style={styles.directionText}>Chỉ đường</Text></TouchableOpacity>
-            </View>
-          </View>
+
         </ScrollView>
       </SafeAreaView>
     </>

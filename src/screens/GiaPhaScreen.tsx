@@ -11,6 +11,7 @@ import {
   LayoutChangeEvent,
   Platform,
   Image,
+  Modal,
   PanResponder,
   GestureResponderEvent,
   PanResponderGestureState,
@@ -48,6 +49,7 @@ const AUTH_TOKEN_KEY = 'user_token';
 const BEIGE = '#F5E6D0';
 const RED = '#E0163D';
 const GOLD = '#FBB03B';
+const GREEN = '#22c55e';
 const MUTED_TEXT = '#374151';
 
 const defaultSampleMembers: FamilyMember[] = [
@@ -81,7 +83,7 @@ const DEFAULT_EVENT_FORM = { title: '', date: '', time: '', type: 'memorial' as 
 const BACKEND_BASE = 'https://wibu.tokyo/kinhle'; // desired canonical base (includes /kinhle)
 
 const GiaPhaScreen: React.FC = () => {
-  const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>(defaultSampleMembers as any);
+  const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
   const [memorials, setMemorials] = useState<Memorial[]>([]);
   const [tributes, setTributes] = useState<Tribute[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
@@ -98,6 +100,7 @@ const GiaPhaScreen: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<'tree' | 'members' | 'events'>('tree');
 
   const [showPremiumCard, setShowPremiumCard] = useState(true);
+  const [showPremiumModal, setShowPremiumModal] = useState(false);
   const [isPremiumUser, setIsPremiumUser] = useState(false);
   const [userBalance, setUserBalance] = useState<number>(0);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
@@ -186,20 +189,131 @@ const GiaPhaScreen: React.FC = () => {
         }
       } catch (e) { console.warn('premium load error', e); }
 
+      // Load family tree from backend API
       try {
-        const data = await AsyncStorage.getItem(FAMILY_STORAGE_KEY);
-        if (data === null) {
-          // No persisted data: keep defaultSampleMembers
-        } else {
+        const token = await getAuthToken();
+        if (token) {
           try {
+            const trees = await API.getFamilyTrees();
+            console.log('🌳 Family trees response:', JSON.stringify(trees, null, 2));
+            
+            if (trees && trees.length > 0) {
+              const treeId = trees[0].id;
+              setFamilyTreeId(treeId);
+              
+              // Get FULL tree details with complete member info
+              const treeDetails = await API.getFamilyTreeById(treeId);
+              console.log('🌳 Full tree details:', JSON.stringify(treeDetails, null, 2));
+              
+              // Map backend members to local format
+              const backendMembers = treeDetails.members || [];
+              console.log('👥 Backend members count:', backendMembers.length);
+              
+              // Map backend members to local format (media array is already included in response)
+              const mappedMembers = backendMembers.map((m: any) => {
+                let avatarUrl = m.avatar || '';
+                let albumImages: any[] = [];
+                let audioFiles: any[] = [];
+                
+                // Process media array (already included in backend response)
+                const mediaList = m.media || [];
+                console.log(`📸 Media for member ${m.name} (ID: ${m.id}):`, mediaList.length, 'items');
+                
+                mediaList.forEach((media: any) => {
+                  const title = (media.title || '').toLowerCase().trim();
+                  console.log(`  - Media type: ${media.type}, title: "${media.title}", normalized: "${title}"`);
+                  
+                  if (media.type === 'image') {
+                    // Check for avatar (case-insensitive, flexible matching)
+                    if (title.includes('đại diện') || title.includes('avatar')) {
+                      // Set as avatar
+                      avatarUrl = media.url || media.thumbnailUrl || '';
+                      console.log(`    ✅ Set as avatar: ${avatarUrl}`);
+                    } else {
+                      // All other images go to albums (including "ảnh album", "album", or any title)
+                      albumImages.push({
+                        id: String(media.id),
+                        uri: media.url,
+                        thumbnail: media.thumbnailUrl || media.url,
+                        description: media.title || '',
+                      });
+                      console.log(`    ✅ Added to albums: ${media.title}`);
+                    }
+                  } else if (media.type === 'audio') {
+                    // Add to audio notes
+                    audioFiles.push({
+                      id: String(media.id),
+                      uri: media.url,
+                      title: media.title || 'Ghi âm',
+                      duration: media.duration || 0,
+                    });
+                    console.log(`    ✅ Added to audio notes: ${media.title}`);
+                  }
+                });
+                
+                console.log(`  📊 Result - Avatar: ${avatarUrl ? 'Yes' : 'No'}, Albums: ${albumImages.length}, Audio: ${audioFiles.length}`)
+                
+                return {
+                  id: String(m.id),
+                  name: m.name,
+                  role: m.role || '',  // role riêng, không dùng relationship
+                  birthYear: m.birthDate ? String(new Date(m.birthDate).getFullYear()) : '',
+                  deathYear: m.deathDate ? String(new Date(m.deathDate).getFullYear()) : '',
+                  generation: m.generation || 1,
+                  biography: m.biography || '',
+                  stories: '',
+                  avatar: avatarUrl,
+                  spouseId: m.relationship || '',  // relationship là spouseId
+                  gender: m.gender || 'male',
+                  fatherId: m.parentId ? String(m.parentId) : '',
+                  motherId: '',
+                  albums: albumImages,
+                  audioNotes: audioFiles,
+                  isPremium: false,
+                };
+              });
+              
+              console.log('✅ Mapped members:', mappedMembers.length, 'members with media');
+              console.log('✅ Setting familyMembers state');
+              
+              setFamilyMembers(mappedMembers);
+              // Save to local cache
+              await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(mappedMembers));
+              console.log('💾 Saved to AsyncStorage');
+            } else {
+              // No family tree on backend, load from local cache
+              console.log('ℹ️ No family tree on backend, loading from cache');
+              const data = await AsyncStorage.getItem(FAMILY_STORAGE_KEY);
+              if (data) {
+                const parsed = JSON.parse(data);
+                if (Array.isArray(parsed)) {
+                  console.log('📦 Loaded from cache:', parsed.length, 'members');
+                  setFamilyMembers(parsed);
+                }
+              }
+            }
+          } catch (apiError) {
+            console.warn('API load family tree error, using cache:', apiError);
+            // Fallback to local cache
+            const data = await AsyncStorage.getItem(FAMILY_STORAGE_KEY);
+            if (data) {
+              const parsed = JSON.parse(data);
+              if (Array.isArray(parsed)) {
+                console.log('📦 Loaded from cache (error fallback):', parsed.length, 'members');
+                setFamilyMembers(parsed);
+              }
+            }
+          }
+        } else {
+          // Not logged in, load from local cache only
+          console.log('🔒 Not logged in, loading from cache');
+          const data = await AsyncStorage.getItem(FAMILY_STORAGE_KEY);
+          if (data) {
             const parsed = JSON.parse(data);
             if (Array.isArray(parsed)) {
+              console.log('📦 Loaded from cache (no token):', parsed.length, 'members');
               setFamilyMembers(parsed);
-            } else {
-              console.warn('family data not an array', parsed);
             }
-          } catch (pe) {
-            console.warn('parse family data error', pe);
           }
         }
       } catch (e) { console.warn('family load error', e); }
@@ -726,6 +840,16 @@ const GiaPhaScreen: React.FC = () => {
   // --- image pick handler (upload to backend API) ---
   const pickImageForMember = async (memberId: string | null, mode: 'avatar' | 'album' = 'album'): Promise<string | null> => {
     try {
+      // Check premium for album uploads (avatar is always allowed)
+      if (!isPremiumUser && mode === 'album') {
+        Alert.alert(
+          'Nâng cấp Premium',
+          'Tính năng upload ảnh album chỉ dành cho tài khoản Premium. Nâng cấp ngay để sử dụng!',
+          [{ text: 'Đóng', style: 'cancel' }]
+        );
+        return null;
+      }
+
       const res = await launchImageLibrary({
         mediaType: 'photo',
         selectionLimit: 1,
@@ -964,6 +1088,16 @@ const GiaPhaScreen: React.FC = () => {
   // If you want to upload an existing audio file from library instead:
   const pickAudioAndUploadForMember = async (memberId: string) => {
     try {
+      // Check premium for audio uploads
+      if (!isPremiumUser) {
+        Alert.alert(
+          'Nâng cấp Premium',
+          'Tính năng upload ghi âm chỉ dành cho tài khoản Premium. Nâng cấp ngay để sử dụng!',
+          [{ text: 'Đóng', style: 'cancel' }]
+        );
+        return null;
+      }
+
       // You may use a library to pick audio files; as a simple fallback, ask user to provide a file path
       // Here we'll attempt to use image picker with audio (some platforms may not support)
       const res = await launchImageLibrary({
@@ -1022,46 +1156,19 @@ const GiaPhaScreen: React.FC = () => {
     }
   };
 
-  // When user taps a node: center on node, load media from backend, then open detail modal
+  // When user taps a node: center on node and open detail modal with data from state
   const onPressNode = async (member: FamilyMember) => {
     if (!member) return;
     centerOnNode(member.id, 1.6);
     
-    try {
-      // Try to load media from backend API
-      const mediaList = await API.getMemberMedia(member.id);
-      console.log('📸 Loaded media for member:', member.name, mediaList);
-      
-      // Update member with loaded media
-      const imageMedia = mediaList.filter((m: any) => m.type === 'image');
-      const audioMedia = mediaList.filter((m: any) => m.type === 'audio');
-      const albums = imageMedia.map((m: any) => m.url);
-      const audioNotes = audioMedia.map((m: any) => m.url);
-      
-      // Find member and update with backend data
-      const updatedMember = {
-        ...member,
-        albums: albums.length > 0 ? albums : ((member as any).albums || []),
-        audioNotes: audioNotes.length > 0 ? audioNotes : ((member as any).audioNotes || []),
-      } as any;
-      
-      setSelectedMember(updatedMember);
-      setShowMemberDetail(true);
-    } catch (error: any) {
-      // If 404, member doesn't exist on backend yet - that's OK, show local data
-      if (error?.response?.status === 404) {
-        console.log('ℹ️ Member not yet on backend, showing local data');
-        const freshest = familyMembers.find(m => m.id === member.id) || member;
-        setSelectedMember(freshest);
-        setShowMemberDetail(true);
-      } else {
-        console.warn('Failed to load media from backend:', error);
-        // Fallback to local data for other errors
-        const freshest = familyMembers.find(m => m.id === member.id) || member;
-        setSelectedMember(freshest);
-        setShowMemberDetail(true);
-      }
-    }
+    // Use data from state (already loaded with media from backend)
+    const freshest = familyMembers.find(m => m.id === member.id) || member;
+    console.log('📋 Opening detail for:', freshest.name);
+    console.log('📸 Albums count:', (freshest as any).albums?.length || 0);
+    console.log('🎵 Audio notes count:', (freshest as any).audioNotes?.length || 0);
+    
+    setSelectedMember(freshest);
+    setShowMemberDetail(true);
   };
 
   // Member CRUD + other handlers (unchanged logic) ...
@@ -1077,12 +1184,92 @@ const GiaPhaScreen: React.FC = () => {
 
   const handleAddMember = async () => {
     if (!validateMemberForm(memberForm)) return;
+    
+    // Check free tier limit: max 4 members
+    if (!isPremiumUser && familyMembers.length >= 4) {
+      Alert.alert(
+        'Nâng cấp Premium',
+        'Bạn đã đạt giới hạn 4 thành viên cho tài khoản miễn phí. Nâng cấp Premium để thêm không giới hạn thành viên.',
+        [
+          { text: 'Đóng', style: 'cancel' },
+        ]
+      );
+      return;
+    }
+    
     try {
-      const payload = { ...memberForm, spouseId: memberForm.spouseId || undefined, fatherId: memberForm.fatherId || undefined, motherId: memberForm.motherId || undefined, albums: memberForm.albums || [], audioNotes: memberForm.audioNotes || [] };
-      const created = await apiCall.createMember(payload);
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để thêm thành viên.');
+        return;
+      }
+
+      // Ensure family tree exists
+      let currentFamilyTreeId = familyTreeId;
+      if (!currentFamilyTreeId) {
+        try {
+          const trees = await API.getFamilyTrees();
+          if (trees && trees.length > 0) {
+            currentFamilyTreeId = trees[0].id;
+            setFamilyTreeId(currentFamilyTreeId);
+          } else {
+            // Create new family tree
+            const newTree = await API.createFamilyTree({
+              name: 'Gia đình của tôi',
+              description: 'Cây gia phả gia đình',
+              isPrivate: true,
+            });
+            currentFamilyTreeId = newTree.familyTree?.id || newTree.id;
+            setFamilyTreeId(currentFamilyTreeId);
+          }
+        } catch (treeError) {
+          console.warn('Failed to get/create family tree:', treeError);
+          Alert.alert('Lỗi', 'Không thể tạo cây gia phả');
+          return;
+        }
+      }
+
+      // Prepare data for backend API
+      const backendData = {
+        name: memberForm.name,
+        gender: memberForm.gender || 'male',
+        birthDate: memberForm.birthYear ? `${memberForm.birthYear}-01-01` : undefined,
+        deathDate: memberForm.deathYear ? `${memberForm.deathYear}-01-01` : undefined,
+        biography: memberForm.biography,
+        relationship: memberForm.spouseId || undefined,  // relationship = spouseId
+        role: memberForm.role || undefined,  // role riêng (Ông nội, Bà nội...)
+        generation: memberForm.generation || 1,
+        parentId: memberForm.fatherId || memberForm.motherId || undefined,
+        avatar: memberForm.avatar || undefined,
+      };
+
+      // POST to backend
+      const result = await API.addFamilyMember(currentFamilyTreeId, backendData);
+      const backendMember = result.member || result;
+
+      // Create local member object with backend ID
+      const created = {
+        id: String(backendMember.id),
+        name: memberForm.name,
+        role: memberForm.role || '',
+        birthYear: memberForm.birthYear || '',
+        deathYear: memberForm.deathYear || '',
+        generation: memberForm.generation || 1,
+        biography: memberForm.biography || '',
+        stories: memberForm.stories || '',
+        avatar: memberForm.avatar || '',
+        spouseId: memberForm.spouseId || '',
+        gender: memberForm.gender || 'male',
+        fatherId: memberForm.fatherId || '',
+        motherId: memberForm.motherId || '',
+        albums: [],
+        audioNotes: [],
+        isPremium: false,
+      };
 
       const next = [...familyMembers, created];
       setFamilyMembers(next);
+      
       try {
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
         DeviceEventEmitter.emit('giaPhaUpdated');
@@ -1093,16 +1280,60 @@ const GiaPhaScreen: React.FC = () => {
       setShowAddMemberModal(false);
       resetMemberForm();
       setInitialFitDone(false);
-    } catch (e) { Alert.alert('Lỗi', 'Không thể thêm thành viên'); }
+      Alert.alert('✅ Thành công', 'Đã thêm thành viên vào gia phả');
+    } catch (e: any) {
+      console.error('Add member error:', e);
+      Alert.alert('Lỗi', e?.response?.data?.message || e?.response?.data?.error || 'Không thể thêm thành viên');
+    }
   };
 
   const handleUpdateMember = async () => {
     if (!selectedMember) { Alert.alert('Lỗi', 'Không có thành viên để cập nhật.'); return; }
     if (!validateMemberForm(memberForm)) return;
     try {
-      const updated = await apiCall.updateMember(selectedMember.id, memberForm);
-      const next = familyMembers.map(p => p.id === selectedMember.id ? { ...p, ...updated } : p);
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert('Cần đăng nhập', 'Bạn cần đăng nhập để cập nhật thành viên.');
+        return;
+      }
+
+      // Prepare data for backend API
+      const backendData = {
+        name: memberForm.name,
+        gender: memberForm.gender || 'male',
+        birthDate: memberForm.birthYear ? `${memberForm.birthYear}-01-01` : undefined,
+        deathDate: memberForm.deathYear ? `${memberForm.deathYear}-01-01` : undefined,
+        biography: memberForm.biography,
+        relationship: memberForm.spouseId || undefined,  // relationship = spouseId
+        role: memberForm.role || undefined,  // role riêng (Ông nội, Bà nội...)
+        generation: memberForm.generation || 1,
+        parentId: memberForm.fatherId || memberForm.motherId || undefined,
+        avatar: memberForm.avatar || undefined,
+      };
+
+      // PUT to backend
+      await API.updateFamilyMember(selectedMember.id, backendData);
+
+      // Update local state
+      const updated = {
+        ...selectedMember,
+        name: memberForm.name,
+        role: memberForm.role,
+        birthYear: memberForm.birthYear,
+        deathYear: memberForm.deathYear,
+        generation: memberForm.generation,
+        biography: memberForm.biography,
+        stories: memberForm.stories,
+        avatar: memberForm.avatar,
+        spouseId: memberForm.spouseId,
+        gender: memberForm.gender,
+        fatherId: memberForm.fatherId,
+        motherId: memberForm.motherId,
+      };
+
+      const next = familyMembers.map(p => p.id === selectedMember.id ? updated : p);
       setFamilyMembers(next);
+      
       try {
         await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
         DeviceEventEmitter.emit('giaPhaUpdated');
@@ -1113,7 +1344,11 @@ const GiaPhaScreen: React.FC = () => {
       setShowEditMemberModal(false);
       resetMemberForm();
       setInitialFitDone(false);
-    } catch (e) { Alert.alert('Lỗi', 'Không thể cập nhật thành viên'); }
+      Alert.alert('✅ Thành công', 'Đã cập nhật thông tin thành viên');
+    } catch (e: any) {
+      console.error('Update member error:', e);
+      Alert.alert('Lỗi', e?.response?.data?.message || e?.response?.data?.error || 'Không thể cập nhật thành viên');
+    }
   };
 
   const handleDeleteMember = async (id: string) => {
@@ -1124,7 +1359,18 @@ const GiaPhaScreen: React.FC = () => {
       {
         text: 'Xóa', style: 'destructive', onPress: async () => {
           try {
-            await apiCall.deleteMember(id);
+            const token = await getAuthToken();
+            if (token) {
+              // DELETE from backend
+              try {
+                await API.deleteFamilyMember(id);
+                console.log('✅ Deleted member from backend:', id);
+              } catch (backendError) {
+                console.warn('Backend delete error (continuing with local delete):', backendError);
+              }
+            }
+
+            // Update local state
             const next = familyMembers.filter(m => m.id !== id).map(m => {
               if (m.spouseId === id) return { ...m, spouseId: '' };
               const upd: any = { ...m };
@@ -1133,6 +1379,7 @@ const GiaPhaScreen: React.FC = () => {
               return upd;
             });
             setFamilyMembers(next);
+            
             try {
               await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(next));
               DeviceEventEmitter.emit('giaPhaUpdated');
@@ -1144,7 +1391,11 @@ const GiaPhaScreen: React.FC = () => {
             setTributes(prev => prev.filter(r => r.memberId !== id));
             if (selectedMember?.id === id) { setShowMemberDetail(false); resetMemberForm(); }
             setInitialFitDone(false);
-          } catch (e) { Alert.alert('Lỗi', 'Không thể xóa thành viên'); }
+            Alert.alert('✅ Thành công', 'Đã xóa thành viên');
+          } catch (e: any) {
+            console.error('Delete member error:', e);
+            Alert.alert('Lỗi', 'Không thể xóa thành viên');
+          }
         }
       }
     ]);
@@ -1308,27 +1559,13 @@ const GiaPhaScreen: React.FC = () => {
                     <Text style={{ color: '#fff', fontWeight: '700' }}>P</Text>
                   </View>
                   <View style={{ marginLeft: 8, flex: 1 }}>
-                    <Text style={styles.floatingPremiumText}>Premium - 50 coins</Text>
+                    <Text style={styles.floatingPremiumText}>Premium</Text>
                     <Text style={{ color: MUTED_TEXT, fontSize: 12 }}>Số dư: {userBalance} coins</Text>
                   </View>
-                  <TouchableOpacity style={[styles.floatingPremiumUpgrade, { backgroundColor: RED }]} onPress={async () => {
-                    Alert.alert(
-                      'Nâng cấp Premium',
-                      `Chi phí: 50 coins\nSố dư hiện tại: ${userBalance} coins\n\nBạn có muốn nâng cấp Premium không?`,
-                      [
-                        { text: 'Hủy', style: 'cancel' },
-                        {
-                          text: 'Nâng cấp',
-                          onPress: async () => {
-                            const success = await setPremium(true);
-                            if (success) {
-                              Alert.alert('✅ Thành công', 'Bạn đã nâng cấp Premium!\n-50 coins');
-                            }
-                          }
-                        }
-                      ]
-                    );
-                  }}>
+                  <TouchableOpacity 
+                    style={[styles.floatingPremiumUpgrade, { backgroundColor: RED }]} 
+                    onPress={() => setShowPremiumModal(true)}
+                  >
                     <Text style={[styles.floatingPremiumUpgradeText, { color: '#fff' }]}>Nâng cấp</Text>
                   </TouchableOpacity>
                 </View>
@@ -1519,6 +1756,195 @@ const GiaPhaScreen: React.FC = () => {
           stopRecordingAndUpload={stopRecordingAndUpload}
           pickAudioAndUploadForMember={pickAudioAndUploadForMember}
         />
+
+        {/* Premium Modal */}
+        <Modal visible={showPremiumModal} transparent animationType="fade" onRequestClose={() => setShowPremiumModal(false)}>
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}>
+            <View style={{ 
+              backgroundColor: '#fff', 
+              borderRadius: 20, 
+              width: '90%', 
+              maxWidth: 400,
+              padding: 24,
+              shadowColor: '#000',
+              shadowOffset: { width: 0, height: 4 },
+              shadowOpacity: 0.3,
+              shadowRadius: 8,
+              elevation: 10,
+            }}>
+              {/* Header */}
+              <View style={{ alignItems: 'center', marginBottom: 24 }}>
+                <View style={{ 
+                  width: 60, 
+                  height: 60, 
+                  borderRadius: 30, 
+                  backgroundColor: GOLD, 
+                  justifyContent: 'center', 
+                  alignItems: 'center',
+                  marginBottom: 12,
+                }}>
+                  <Text style={{ fontSize: 32, color: '#fff' }}>👑</Text>
+                </View>
+                <Text style={{ fontSize: 24, fontWeight: '700', color: '#1a1a1a', marginBottom: 4 }}>
+                  Nâng cấp Premium
+                </Text>
+                <Text style={{ fontSize: 14, color: MUTED_TEXT, textAlign: 'center' }}>
+                  Mở khóa tất cả tính năng cao cấp
+                </Text>
+              </View>
+
+              {/* Balance */}
+              <View style={{ 
+                backgroundColor: '#f5f5f5', 
+                padding: 12, 
+                borderRadius: 12, 
+                marginBottom: 20,
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}>
+                <Text style={{ fontSize: 14, color: MUTED_TEXT }}>Số dư hiện tại:</Text>
+                <Text style={{ fontSize: 18, fontWeight: '700', color: GOLD }}>
+                  {userBalance} coins
+                </Text>
+              </View>
+
+              {/* Plans */}
+              <View style={{ flexDirection: 'row', gap: 12, marginBottom: 24 }}>
+                {/* 1 Month Plan */}
+                <TouchableOpacity 
+                  style={{
+                    flex: 1,
+                    backgroundColor: '#fff',
+                    borderWidth: 2,
+                    borderColor: GOLD,
+                    borderRadius: 16,
+                    padding: 16,
+                    alignItems: 'center',
+                  }}
+                  onPress={async () => {
+                    if (userBalance < 50) {
+                      Alert.alert('Không đủ coins', `Bạn cần 50 coins để mua gói này.\nSố dư hiện tại: ${userBalance} coins`);
+                      return;
+                    }
+                    Alert.alert(
+                      'Xác nhận',
+                      'Mua gói Premium 1 tháng với 50 coins?',
+                      [
+                        { text: 'Hủy', style: 'cancel' },
+                        {
+                          text: 'Mua',
+                          onPress: async () => {
+                            const success = await setPremium(true);
+                            if (success) {
+                              setShowPremiumModal(false);
+                              Alert.alert('✅ Thành công', 'Bạn đã nâng cấp Premium 1 tháng!\n-50 coins');
+                            }
+                          }
+                        }
+                      ]
+                    );
+                  }}
+                >
+                  <Text style={{ fontSize: 16, fontWeight: '700', color: GOLD, marginBottom: 8 }}>
+                    1 Tháng
+                  </Text>
+                  <Text style={{ fontSize: 32, fontWeight: '700', color: '#1a1a1a', marginBottom: 4 }}>
+                    50
+                  </Text>
+                  <Text style={{ fontSize: 14, color: MUTED_TEXT }}>coins</Text>
+                </TouchableOpacity>
+
+                {/* 3 Months Plan - BEST VALUE */}
+                <TouchableOpacity 
+                  style={{
+                    flex: 1,
+                    backgroundColor: GOLD,
+                    borderRadius: 16,
+                    padding: 16,
+                    alignItems: 'center',
+                    position: 'relative',
+                  }}
+                  onPress={async () => {
+                    if (userBalance < 130) {
+                      Alert.alert('Không đủ coins', `Bạn cần 130 coins để mua gói này.\nSố dư hiện tại: ${userBalance} coins`);
+                      return;
+                    }
+                    Alert.alert(
+                      'Xác nhận',
+                      'Mua gói Premium 3 tháng với 130 coins?',
+                      [
+                        { text: 'Hủy', style: 'cancel' },
+                        {
+                          text: 'Mua',
+                          onPress: async () => {
+                            const success = await setPremium(true);
+                            if (success) {
+                              setShowPremiumModal(false);
+                              Alert.alert('✅ Thành công', 'Bạn đã nâng cấp Premium 3 tháng!\n-130 coins');
+                            }
+                          }
+                        }
+                      ]
+                    );
+                  }}
+                >
+                  <View style={{
+                    position: 'absolute',
+                    top: -8,
+                    backgroundColor: RED,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                    borderRadius: 8,
+                  }}>
+                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#fff' }}>TIẾT KIỆM</Text>
+                  </View>
+                  <Text style={{ fontSize: 16, fontWeight: '700', color: '#fff', marginBottom: 8 }}>
+                    3 Tháng
+                  </Text>
+                  <Text style={{ fontSize: 32, fontWeight: '700', color: '#fff', marginBottom: 4 }}>
+                    130
+                  </Text>
+                  <Text style={{ fontSize: 14, color: '#fff', opacity: 0.9 }}>coins</Text>
+                  <Text style={{ fontSize: 11, color: '#fff', opacity: 0.8, marginTop: 4 }}>
+                    (~43 coins/tháng)
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Features */}
+              <View style={{ marginBottom: 20 }}>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: MUTED_TEXT, marginBottom: 8 }}>
+                  ✨ Quyền lợi Premium:
+                </Text>
+                {[
+                  'Thêm không giới hạn thành viên',
+                  'Upload ảnh album không giới hạn',
+                  'Ghi âm và lưu trữ kỷ niệm',
+                  'Thêm ghi chú văn bản',
+                ].map((feature, idx) => (
+                  <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
+                    <Text style={{ color: GREEN, marginRight: 8, fontSize: 14 }}>✓</Text>
+                    <Text style={{ fontSize: 13, color: '#1a1a1a' }}>{feature}</Text>
+                  </View>
+                ))}
+              </View>
+
+              {/* Close Button */}
+              <TouchableOpacity 
+                style={{
+                  backgroundColor: '#f5f5f5',
+                  padding: 14,
+                  borderRadius: 12,
+                  alignItems: 'center',
+                }}
+                onPress={() => setShowPremiumModal(false)}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '600', color: MUTED_TEXT }}>Đóng</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     </>
   );

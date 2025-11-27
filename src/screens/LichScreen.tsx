@@ -797,11 +797,11 @@ const LichScreen: React.FC = () => {
                   <View style={{ alignItems: 'flex-end' }}>
                     <Text style={styles.countdownText}>{getCountdownTo(selectedDate)}</Text>
                     {nextUpcoming ? (
-                      <Text style={styles.nextEventText} numberOfLines={1}>
-                        Sự kiện tiếp theo: {nextUpcoming.name} — {nextUpcoming.date}
+                      <Text style={styles.nextEventText} numberOfLines={1} ellipsizeMode="tail">
+                        Sắp tới: {nextUpcoming.name}
                       </Text>
                     ) : (
-                      <Text style={styles.nextEventText}>Không có sự kiện sắp tới</Text>
+                      <Text style={styles.nextEventText}>Không có sự kiện</Text>
                     )}
                   </View>
                 </View>
@@ -1272,7 +1272,7 @@ const styles = StyleSheet.create({
   infoDate: { fontSize: 16, fontWeight: '700', color: '#0f172a', marginTop: 6 },
   infoLunar: { fontSize: 13, color: '#6b7280', marginTop: 4 },
   countdownText: { fontSize: 14, fontWeight: '700', color: '#0f172a' },
-  nextEventText: { fontSize: 12, color: '#6b7280', maxWidth: 200, marginTop: 8 },
+  nextEventText: { fontSize: 12, color: '#6b7280', maxWidth: 180, marginTop: 4 },
 
   emptyCard: {
     backgroundColor: '#fff',

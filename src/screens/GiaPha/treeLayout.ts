@@ -25,44 +25,61 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
   const coupleNodes = new Map<string, Node>();
   const soloNodes = new Map<string, Node>();
 
-  // Collect parent groups - group children by their parents
-  const childrenByParents = new Map<string, string[]>();
-  people.forEach(p => {
-    if (p.fatherId || p.motherId) {
-      const key = `${p.fatherId || 'none'}|${p.motherId || 'none'}`;
-      if (!childrenByParents.has(key)) {
-        childrenByParents.set(key, []);
+  // Collect children by their parent (backend stores only one parentId)
+  // Group children by parent, considering the parent's spouse if exists
+  const childrenByParent = new Map<string, string[]>();
+  people.forEach(child => {
+    const parentId = child.fatherId || child.motherId;
+    if (parentId) {
+      if (!childrenByParent.has(parentId)) {
+        childrenByParent.set(parentId, []);
       }
-      childrenByParents.get(key)!.push(p.id);
+      childrenByParent.get(parentId)!.push(child.id);
     }
   });
 
   // Create couple nodes for parents who have children
-  childrenByParents.forEach((childrenIds, key) => {
-    const [fatherId, motherId] = key.split('|').map(id => id === 'none' ? undefined : id);
-    coupleNodes.set(key, {
-      id: key,
-      type: 'couple',
-      fatherId,
-      motherId,
-      childrenPersonIds: childrenIds
-    });
+  childrenByParent.forEach((childrenIds, parentId) => {
+    const parent = byId.get(parentId);
+    if (!parent) return;
+    
+    const spouse = parent.spouseId ? byId.get(parent.spouseId) : undefined;
+    
+    if (spouse) {
+      // Create couple node
+      const key = [parent.id, spouse.id].sort().join('|');
+      if (!coupleNodes.has(key)) {
+        coupleNodes.set(key, {
+          id: key,
+          type: 'couple',
+          fatherId: parent.gender === 'male' ? parent.id : spouse.id,
+          motherId: parent.gender === 'female' ? parent.id : spouse.id,
+          childrenPersonIds: childrenIds
+        });
+      }
+    } else {
+      // Single parent with children
+      soloNodes.set(parentId, {
+        id: parentId,
+        type: 'solo',
+        personId: parentId,
+        childrenPersonIds: childrenIds
+      });
+    }
   });
 
-  // NEW: Ensure spouse pairs exist as couple nodes even if they don't appear as parents
-  // This handles the case where spouseId is set only on one side (data inconsistency)
+  // Create couple nodes for childless spouse pairs
   people.forEach(p => {
-    if (p.spouseId) {
-      const s = byId.get(p.spouseId);
-      if (s) {
-        const key = [p.id, s.id].sort().join('|');
+    if (p.spouseId && !childrenByParent.has(p.id)) {
+      const spouse = byId.get(p.spouseId);
+      if (spouse) {
+        const key = [p.id, spouse.id].sort().join('|');
         if (!coupleNodes.has(key)) {
-          // choose father/mother assignment heuristically by gender if available
           coupleNodes.set(key, {
             id: key,
             type: 'couple',
-            fatherId: p.gender === 'male' ? p.id : (s.gender === 'male' ? s.id : undefined),
-            motherId: p.gender === 'female' ? p.id : (s.gender === 'female' ? s.id : undefined),
+            fatherId: p.gender === 'male' ? p.id : spouse.id,
+            motherId: p.gender === 'female' ? p.id : spouse.id,
             childrenPersonIds: []
           });
         }
@@ -70,41 +87,20 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
     }
   });
 
-  // Create solo nodes for childless couples and single people at root level
+  // Create solo nodes for single people at root level (no parent, no spouse)
   people.forEach(p => {
     if (!p.fatherId && !p.motherId) {
-      // Check if this person already in a couple node as parent
-      const alreadyInCoupleAsParent = Array.from(coupleNodes.values()).some(
+      // Check if this person already in a couple node
+      const alreadyInCouple = Array.from(coupleNodes.values()).some(
         n => n.fatherId === p.id || n.motherId === p.id
       );
-      if (!alreadyInCoupleAsParent) {
-        // Check for spouse
-        const spouse = people.find(s =>
-          s.id === p.spouseId &&
-          !s.fatherId &&
-          !s.motherId
-        );
-        if (spouse) {
-          const key = [p.id, spouse.id].sort().join('|');
-          if (!coupleNodes.has(key) && !soloNodes.has(p.id) && !soloNodes.has(spouse.id)) {
-            coupleNodes.set(key, {
-              id: key,
-              type: 'couple',
-              fatherId: p.gender === 'male' ? p.id : spouse.id,
-              motherId: p.gender === 'female' ? p.id : spouse.id,
-              childrenPersonIds: []
-            });
-          }
-        } else {
-          if (!soloNodes.has(p.id)) {
-            soloNodes.set(p.id, {
-              id: p.id,
-              type: 'solo',
-              personId: p.id,
-              childrenPersonIds: []
-            });
-          }
-        }
+      if (!alreadyInCouple && !p.spouseId && !soloNodes.has(p.id)) {
+        soloNodes.set(p.id, {
+          id: p.id,
+          type: 'solo',
+          personId: p.id,
+          childrenPersonIds: []
+        });
       }
     }
   });
@@ -272,33 +268,41 @@ export function computeTreeLayout(familyMembers: FamilyMember[]) {
   type Conn = { from: { x: number; y: number }; to: { x: number; y: number }; type: 'parent-child' | 'spouse' };
   const connections: Conn[] = [];
 
-  // Create connections between generations
-  people.forEach(p => {
-    if (p.fatherId || p.motherId) {
-      const childPos = personPositions.get(p.id);
-      const fatherPos = p.fatherId ? personPositions.get(p.fatherId) : undefined;
-      const motherPos = p.motherId ? personPositions.get(p.motherId) : undefined;
-      if (childPos && (fatherPos || motherPos)) {
-        // Calculate midpoint between parents
-        const parentX = fatherPos && motherPos
-          ? (fatherPos.x + motherPos.x) / 2
-          : (fatherPos?.x ?? motherPos!.x);
-        const parentY = (fatherPos?.y ?? motherPos!.y);
-        // Check if this connection already exists
-        const connExists = connections.some(c =>
-          c.type === 'parent-child' &&
-          c.from.x === parentX &&
-          c.from.y === parentY + NODE_HEIGHT / 2 &&
-          c.to.x === childPos.x &&
-          c.to.y === childPos.y - NODE_HEIGHT / 2
-        );
-        if (!connExists) {
-          connections.push({
-            from: { x: parentX, y: parentY + NODE_HEIGHT / 2 },
-            to: { x: childPos.x, y: childPos.y - NODE_HEIGHT / 2 },
-            type: 'parent-child'
-          });
-        }
+  // Create connections between generations (parent → child)
+  // Backend stores only one parentId (fatherId), but if that parent has a spouse,
+  // we should draw the line from the midpoint between the couple
+  const processedChildren = new Set<string>();
+  
+  people.forEach(child => {
+    if ((child.fatherId || child.motherId) && !processedChildren.has(child.id)) {
+      const childPos = personPositions.get(child.id);
+      
+      // Get the stored parent (could be father or mother based on backend data)
+      const parentId = child.fatherId || child.motherId;
+      const parent = parentId ? byId.get(parentId) : undefined;
+      const parentPos = parentId ? personPositions.get(parentId) : undefined;
+      
+      if (childPos && parentPos && parent) {
+        processedChildren.add(child.id);
+        
+        // Check if parent has a spouse
+        const spouseId = parent.spouseId;
+        const spousePos = spouseId ? personPositions.get(spouseId) : undefined;
+        
+        // Calculate parent connection point
+        // If parent has spouse, connect from midpoint between couple
+        // Otherwise, connect from single parent
+        const parentX = spousePos
+          ? (parentPos.x + spousePos.x) / 2  // Midpoint of couple
+          : parentPos.x;                      // Single parent
+        const parentY = parentPos.y;
+        
+        // Draw line from parent(s) to child
+        connections.push({
+          from: { x: parentX, y: parentY + NODE_HEIGHT / 2 },
+          to: { x: childPos.x, y: childPos.y - NODE_HEIGHT / 2 },
+          type: 'parent-child'
+        });
       }
     }
   });
