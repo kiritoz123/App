@@ -536,9 +536,18 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
       
       // Get user info and token
       const headers = await getAuthHeaders();
+      console.log('Headers for payment creation:', headers.Authorization ? 'Has token' : 'No token');
+      
       const userRaw = await AsyncStorage.getItem(USER_KEY);
       const user = userRaw ? JSON.parse(userRaw) : null;
       const buyerName = user?.name || user?.fullName || user?.username || 'Khách hàng';
+
+      // Check if user is logged in
+      if (!headers.Authorization) {
+        Alert.alert('Cần đăng nhập', 'Vui lòng đăng nhập để tạo giao dịch nạp tiền.');
+        setLoading(false);
+        return;
+      }
 
       // Generate unique order code
       const orderCode = generateOrderCode();
@@ -616,8 +625,15 @@ const TopUpScreen: React.FC<Props> = ({ userId = null, onTxUpdate, backendBase }
     } catch (err) {
       console.error('create-payment error:', (err as any).response?.data || (err as Error).message || err);
       const serverData = (err as any).response?.data;
+      const statusCode = (err as any).response?.status;
       const message = serverData?.desc || serverData?.error || serverData?.message || (err as any).message || 'Lỗi tạo đơn thanh toán';
-      Alert.alert('Lỗi tạo đơn thanh toán', 'Hãy đăng nhập để tiếp tục.\n\n');
+      
+      // Check if it's an authentication error
+      if (statusCode === 401 || statusCode === 403) {
+        Alert.alert('Cần đăng nhập', 'Vui lòng đăng nhập để tạo giao dịch nạp tiền.');
+      } else {
+        Alert.alert('Lỗi tạo đơn thanh toán', message);
+      }
     } finally {
       setLoading(false);
     }

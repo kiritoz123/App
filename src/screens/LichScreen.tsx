@@ -38,6 +38,52 @@ const GIAPHA_EVENTS_KEY = 'giapha_events_v1';
 const FESTIVALS_COUNT_KEY = '@festivals_count_v1';
 const TIMEZONE = 7; // Vietnam
 
+// Helper to strip HTML tags and decode HTML entities, preserve line breaks
+const stripHtml = (html: string): string => {
+  if (!html) return '';
+  
+  let text = html;
+  
+  // Convert block elements to line breaks
+  text = text.replace(/<\/p>/gi, '\n\n');
+  text = text.replace(/<p[^>]*>/gi, '');
+  text = text.replace(/<br\s*\/?>/gi, '\n');
+  text = text.replace(/<\/div>/gi, '\n');
+  text = text.replace(/<div[^>]*>/gi, '');
+  text = text.replace(/<\/h[1-6]>/gi, '\n\n');
+  text = text.replace(/<h[1-6][^>]*>/gi, '');
+  text = text.replace(/<\/li>/gi, '\n');
+  text = text.replace(/<li[^>]*>/gi, '• ');
+  text = text.replace(/<\/ul>/gi, '\n');
+  text = text.replace(/<ul[^>]*>/gi, '');
+  text = text.replace(/<\/ol>/gi, '\n');
+  text = text.replace(/<ol[^>]*>/gi, '');
+  
+  // Remove all other HTML tags
+  text = text.replace(/<[^>]*>/g, '');
+  
+  // Decode common HTML entities
+  text = text
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&ldquo;/g, '"')
+    .replace(/&rdquo;/g, '"')
+    .replace(/&lsquo;/g, "'")
+    .replace(/&rsquo;/g, "'");
+  
+  // Clean up extra whitespace but preserve single line breaks
+  text = text.replace(/[ \t]+/g, ' '); // Multiple spaces/tabs to single space
+  text = text.replace(/\n\s*\n\s*\n/g, '\n\n'); // Max 2 consecutive line breaks
+  text = text.trim();
+  
+  return text;
+};
+
 /* ---------- Lunar helpers (kept as functions) ---------- */
 const INT = (d: number) => Math.floor(d);
 
@@ -795,11 +841,15 @@ const LichScreen: React.FC = () => {
                   </View>
 
                   <View style={{ alignItems: 'flex-end' }}>
-                    <Text style={styles.countdownText}>{getCountdownTo(selectedDate)}</Text>
                     {nextUpcoming ? (
-                      <Text style={styles.nextEventText} numberOfLines={1} ellipsizeMode="tail">
-                        Sắp tới: {nextUpcoming.name}
-                      </Text>
+                      <>
+                        <Text style={styles.countdownText}>
+                          {getCountdownTo(nextUpcoming.date, nextUpcoming.time)}
+                        </Text>
+                        <Text style={styles.nextEventText} numberOfLines={1} ellipsizeMode="tail">
+                          Sắp tới: {nextUpcoming.name}
+                        </Text>
+                      </>
                     ) : (
                       <Text style={styles.nextEventText}>Không có sự kiện</Text>
                     )}
@@ -956,7 +1006,7 @@ const LichScreen: React.FC = () => {
                             )}
                             {ev.description && (
                               <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 4 }} numberOfLines={2}>
-                                {ev.description}
+                                {stripHtml(ev.description)}
                               </Text>
                             )}
                           </View>
@@ -1075,7 +1125,9 @@ const LichScreen: React.FC = () => {
                         </View>
                         <Text style={styles.eventMeta}>{ev.time ? `⏰ ${ev.time}` : '📆 Cả ngày'} • {sourceLabel}</Text>
                         {ev.description ? (
-                          <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>{ev.description}</Text>
+                          <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>
+                            {stripHtml(ev.description)}
+                          </Text>
                         ) : null}
                       </View>
                       {isEditable && (

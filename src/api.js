@@ -101,6 +101,13 @@ export default {
     return res.data;
   },
 
+  // Practices - Hướng dẫn thực hành
+  async getPractices(festivalType) {
+    const params = festivalType ? { festivalType } : {};
+    const res = await client.get('/api/public/practices', { params });
+    return res.data;
+  },
+
   // Shops - Public
   async getShops() {
     const res = await client.get('/api/public/shops');

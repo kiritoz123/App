@@ -13,7 +13,9 @@ import {
   LayoutAnimation,
   Platform,
   UIManager,
+  useWindowDimensions,
 } from 'react-native';
+import RenderHTML from 'react-native-render-html';
 import API from '../api';
 
 const ACCENT = '#FBA51C';
@@ -70,7 +72,6 @@ const GroupPanel = ({ title, groupKey, items, openSection, setOpenSection, toggl
         </View>
         <Text style={styles.toggleIcon}>{open ? '▾' : '▸'}</Text>
       </TouchableOpacity>
-
       {open && (
         <View style={styles.checklist}>
           {items.map((it) => (
@@ -91,7 +92,6 @@ const GroupPanel = ({ title, groupKey, items, openSection, setOpenSection, toggl
               </View>
             </TouchableOpacity>
           ))}
-
           <View style={styles.rowActions}>
             <TouchableOpacity style={styles.smallBtn} onPress={() => markAll(groupKey)}>
               <Text style={styles.smallBtnText}>Chọn tất cả</Text>
@@ -106,80 +106,153 @@ const GroupPanel = ({ title, groupKey, items, openSection, setOpenSection, toggl
   );
 };
 
-const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
+const HuongDanThucHanhScreen = ({ onBack, onNavigate, festivalTitle, festivalType }) => {
+  console.log('[HuongDanThucHanhScreen] Props received:', { festivalTitle, festivalType });
+  
+  const { width } = useWindowDimensions();
   const [checklist, setChecklist] = useState(cloneChecklist());
   const [openSection, setOpenSection] = useState('dungcu');
   const [syncing, setSyncing] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [apiItems, setApiItems] = useState([]);
-
+  const [apiItems, setApiItems] = useState<any[]>([]);
+  const [practices, setPractices] = useState<any[]>([]);
+  const [selectedFestival, setSelectedFestival] = useState('');
   // image states
   const [imgLoading, setImgLoading] = useState(false);
   const [imgError, setImgError] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0); // used to force remount Image on retry
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     loadItems();
-  }, []);
+    loadPractices();
+  }, [festivalTitle, festivalType]);
+
+  // Reset image state when practices change
+  useEffect(() => {
+    setImgError(false);
+    setReloadKey(prev => prev + 1);
+  }, [practices]);
+
+  const loadPractices = async () => {
+    try {
+      const data = await API.getPractices();
+      if (Array.isArray(data) && data.length > 0) {
+        let filtered = data;
+        
+        // Nếu có festivalTitle thì filter chính xác theo title khớp hoàn toàn
+        if (festivalTitle) {
+          filtered = data.filter(practice => {
+            const practiceTitleLower = (practice.title || '').toLowerCase().trim();
+            const festivalTitleLower = festivalTitle.toLowerCase().trim();
+            
+            console.log('[Filter Debug]', {
+              practiceTitle: practice.title,
+              practiceTitleLower,
+              festivalTitle,
+              festivalTitleLower,
+              isMatch: practiceTitleLower === festivalTitleLower
+            });
+            
+            // Chỉ lấy những practice có title khớp chính xác với festivalTitle
+            return practiceTitleLower === festivalTitleLower;
+          });
+          
+          console.log('[HuongDanThucHanhScreen] Filtered by exact title:', {
+            festivalTitle,
+            totalPractices: data.length,
+            filteredCount: filtered.length,
+            allTitles: data.map(p => p.title),
+            matchedTitles: filtered.map(p => p.title)
+          });
+        }
+        // Nếu không có festivalTitle nhưng có festivalType thì filter theo type
+        else if (festivalType) {
+          filtered = data.filter(practice => {
+            const practiceTypeLower = (practice.festivalType || '').toLowerCase().trim();
+            const festivalTypeLower = festivalType.toLowerCase().trim();
+            
+            return practiceTypeLower === festivalTypeLower;
+          });
+          
+          console.log('[HuongDanThucHanhScreen] Filtered by type:', {
+            festivalType,
+            totalPractices: data.length,
+            filteredCount: filtered.length
+          });
+        }
+        
+        setPractices(filtered);
+      }
+    } catch (err) {
+      console.warn('[HuongDanThucHanhScreen] Failed to load practices from API', err);
+    }
+  };
 
   const loadItems = async () => {
     setLoading(true);
     try {
-      const items = await API.getItems(); // Load all items
+      const items = await API.getItems();
       if (Array.isArray(items) && items.length > 0) {
         setApiItems(items);
-        // Convert API items to checklist format
         const newChecklist = convertApiItemsToChecklist(items);
         setChecklist(newChecklist);
       }
     } catch (err) {
       console.warn('[HuongDanThucHanhScreen] Failed to load items from API', err);
-      // Keep default checklist if API fails
     } finally {
       setLoading(false);
     }
   };
 
   const convertApiItemsToChecklist = (items) => {
-    // Group items by category based on name/description keywords
     const dungcu = [];
     const dole = [];
     const hoaqua = [];
     const thit = [];
-
     items.forEach((item, index) => {
       const nameLower = (item.name || '').toLowerCase();
       const descLower = (item.description || '').toLowerCase();
-      
       const checkItem = {
         id: `api-${item.id}`,
         label: item.quantity ? `${item.name} (${item.quantity})` : item.name,
         checked: false,
         apiData: item,
       };
-
-      // Categorize based on keywords
-      if (nameLower.includes('mâm') || nameLower.includes('khay') || 
-          nameLower.includes('dao') || nameLower.includes('kéo') ||
-          nameLower.includes('bình') || nameLower.includes('khăn')) {
+      
+      if (
+        nameLower.includes('mâm') ||
+        nameLower.includes('khay') ||
+        nameLower.includes('dao') ||
+        nameLower.includes('kéo') ||
+        nameLower.includes('bình') ||
+        nameLower.includes('khăn')
+      ) {
         dungcu.push(checkItem);
-      } else if (nameLower.includes('vàng mã') || nameLower.includes('hương') || 
-                 nameLower.includes('nhang') || nameLower.includes('nến') ||
-                 nameLower.includes('gạo') || nameLower.includes('muối') ||
-                 nameLower.includes('rượu') || nameLower.includes('trà') ||
-                 nameLower.includes('nước')) {
+      } else if (
+        nameLower.includes('vàng mã') ||
+        nameLower.includes('hương') ||
+        nameLower.includes('nhang') ||
+        nameLower.includes('nến') ||
+        nameLower.includes('gạo') ||
+        nameLower.includes('muối') ||
+        nameLower.includes('rượu') ||
+        nameLower.includes('trà') ||
+        nameLower.includes('nước')
+      ) {
         dole.push(checkItem);
-      } else if (nameLower.includes('trái cây') || nameLower.includes('hoa') ||
-                 nameLower.includes('quả') || nameLower.includes('ngũ quả')) {
+      } else if (
+        nameLower.includes('trái cây') ||
+        nameLower.includes('hoa') ||
+        nameLower.includes('quả') ||
+        nameLower.includes('ngũ quả')
+      ) {
         hoaqua.push(checkItem);
       } else if (nameLower.includes('thịt') || nameLower.includes('đồ chín')) {
         thit.push(checkItem);
       } else {
-        // Default to dụng cụ if can't categorize
         dole.push(checkItem);
       }
     });
-
     return {
       dungcu: dungcu.length > 0 ? dungcu : cloneChecklist().dungcu,
       dole: dole.length > 0 ? dole : cloneChecklist().dole,
@@ -197,10 +270,16 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
   };
 
   const markAll = (groupKey) =>
-    setChecklist((prev) => ({ ...prev, [groupKey]: (prev[groupKey] ?? []).map((it) => ({ ...it, checked: true })) }));
+    setChecklist((prev) => ({
+      ...prev,
+      [groupKey]: (prev[groupKey] ?? []).map((it) => ({ ...it, checked: true })),
+    }));
 
   const resetGroup = (groupKey) =>
-    setChecklist((prev) => ({ ...prev, [groupKey]: (prev[groupKey] ?? []).map((it) => ({ ...it, checked: false })) }));
+    setChecklist((prev) => ({
+      ...prev,
+      [groupKey]: (prev[groupKey] ?? []).map((it) => ({ ...it, checked: false })),
+    }));
 
   const checkedCount = (groupKey) => {
     const arr = checklist[groupKey] ?? [];
@@ -220,7 +299,6 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
   const syncChecklist = async () => {
     setSyncing(true);
     try {
-      // Use API wrapper; API.client will include token if you set up interceptors
       await API.client.post('/api/public/checklist/save', { checklist });
       Alert.alert('Đồng bộ', 'Đã lưu trạng thái chuẩn bị lên server.');
     } catch (err) {
@@ -231,11 +309,9 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
     }
   };
 
-  // retry helper: clear error and force remount to attempt reload
   const retryImage = () => {
     setImgError(false);
     setImgLoading(true);
-    // bump key to remount Image component (ensures onLoadStart fires for the "new" Image)
     setReloadKey((k) => k + 1);
   };
 
@@ -250,49 +326,66 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
           <Text style={styles.title}>Hướng dẫn thực hành</Text>
           <View style={styles.headerRightPlaceholder} />
         </View>
-
-        <ScrollView style={styles.container} contentContainerStyle={{ padding: 16, paddingBottom: 120 }}>
+        <ScrollView style={styles.container} contentContainerStyle={{ padding: 16, paddingBottom: 120 + 48 }}>
           {loading && (
             <View style={{ padding: 20, alignItems: 'center' }}>
               <ActivityIndicator size="large" color={ACCENT} />
               <Text style={{ color: '#6b7280', marginTop: 8 }}>Đang tải danh sách chuẩn bị...</Text>
             </View>
           )}
-
+          
+          {/* Hiển thị tên ngày lễ đang xem */}
+          {festivalTitle && (
+            <View style={styles.festivalBanner}>
+              <Text style={styles.festivalBannerTitle}>📅 {festivalTitle}</Text>
+              <Text style={styles.festivalBannerTitle}>Hướng dẫn thực hành chi tiết</Text>
+            </View>
+          )}
+          
           <View style={styles.card}>
             <View style={styles.cardHeaderRow}>
               <Text style={styles.cardTitle}>Ảnh tham khảo</Text>
               <View style={styles.cardActions}>
-                <TouchableOpacity
-                  style={styles.iconBtn}
-                  onPress={() => {
-                    // user-initiated retry: attempt reload
-                    retryImage();
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontWeight: '700' }}>Tải lại</Text>
-                </TouchableOpacity>
               </View>
             </View>
-
             <View style={styles.imageOuter}>
-              <Image
-                // key forces remount on retry, avoiding stale internal state leading to flicker
-                key={reloadKey}
-                source={{ uri: imgError ? FALLBACK_IMAGE : SAMPLE_IMAGE }}
-                style={styles.sampleImage}
-                resizeMode="cover"
-                onLoadStart={() => {
-                  // do NOT reset imgError here to avoid toggle loop between placeholder and original image
-                  setImgLoading(true);
-                }}
-                onLoadEnd={() => setImgLoading(false)}
-                onError={() => {
-                  // when actual network image fails, set error so we show fallback and stop retry loop
-                  setImgLoading(false);
-                  setImgError(true);
-                }}
-              />
+              {(() => {
+                // Tìm ảnh phù hợp theo thứ tự ưu tiên
+                let customImage = null;
+                if (practices && practices.length > 0) {
+                  // 1. Ưu tiên practice có title khớp với festivalTitle được chọn
+                  let match = null;
+                  if (festivalTitle) {
+                    match = practices.find(p => {
+                      const titleLower = (p.title || '').toLowerCase().trim();
+                      const festivalLower = festivalTitle.toLowerCase().trim();
+                      return (titleLower === festivalLower || titleLower.includes(festivalLower)) && p.imageUrl;
+                    });
+                  }
+                  
+                  // 2. Nếu không tìm thấy, lấy bất kỳ practice nào có imageUrl
+                  if (!match) {
+                    match = practices.find(p => p.imageUrl);
+                  }
+                  
+                  if (match) customImage = match.imageUrl;
+                }
+                return (
+                  <Image
+                    key={`${reloadKey}-${customImage || 'default'}`}
+                    source={{ uri: imgError ? FALLBACK_IMAGE : (customImage || SAMPLE_IMAGE) }}
+                    style={styles.sampleImage}
+                    resizeMode="cover"
+                    onLoadStart={() => { setImgLoading(true); }}
+                    onLoadEnd={() => setImgLoading(false)}
+                    onError={() => { 
+                      setImgLoading(false); 
+                      // Chỉ set error nếu không phải là ảnh fallback
+                      if (!imgError) setImgError(true);
+                    }}
+                  />
+                );
+              })()}
               {imgLoading && (
                 <View style={styles.imageLoader}>
                   <ActivityIndicator size="small" color="#fff" />
@@ -304,18 +397,16 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
                 </View>
               )}
             </View>
-
             <Text style={styles.caption}>Ảnh minh họa bố cục bàn thờ và sắp đặt lễ vật</Text>
           </View>
-
+          
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Chuẩn bị</Text>
             <Text style={styles.cardSub}>Đánh dấu các mục bạn đã chuẩn bị. Nhấn "Sẵn sàng" khi hoàn tất.</Text>
-
             <GroupPanel
               title="Dụng cụ"
               groupKey="dungcu"
-              items={checklist.dungcu}
+              items={checklist.dungcu && checklist.dungcu.length > 0 ? checklist.dungcu : cloneChecklist().dungcu}
               openSection={openSection}
               setOpenSection={setOpenSection}
               toggleItem={toggleItem}
@@ -323,11 +414,10 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
               resetGroup={resetGroup}
               checkedCount={checkedCount('dungcu')}
             />
-
             <GroupPanel
               title="Lễ vật"
               groupKey="dole"
-              items={checklist.dole}
+              items={checklist.dole && checklist.dole.length > 0 ? checklist.dole : cloneChecklist().dole}
               openSection={openSection}
               setOpenSection={setOpenSection}
               toggleItem={toggleItem}
@@ -335,11 +425,10 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
               resetGroup={resetGroup}
               checkedCount={checkedCount('dole')}
             />
-
             <GroupPanel
               title="Hoa & Trái cây"
               groupKey="hoaqua"
-              items={checklist.hoaqua}
+              items={checklist.hoaqua && checklist.hoaqua.length > 0 ? checklist.hoaqua : cloneChecklist().hoaqua}
               openSection={openSection}
               setOpenSection={setOpenSection}
               toggleItem={toggleItem}
@@ -347,11 +436,10 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
               resetGroup={resetGroup}
               checkedCount={checkedCount('hoaqua')}
             />
-
             <GroupPanel
               title="Thức ăn"
               groupKey="thit"
-              items={checklist.thit}
+              items={checklist.thit && checklist.thit.length > 0 ? checklist.thit : cloneChecklist().thit}
               openSection={openSection}
               setOpenSection={setOpenSection}
               toggleItem={toggleItem}
@@ -359,12 +447,10 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
               resetGroup={resetGroup}
               checkedCount={checkedCount('thit')}
             />
-
             <View style={{ marginTop: 14, flexDirection: 'row', justifyContent: 'space-between' }}>
               <TouchableOpacity style={styles.actionBtn} onPress={confirmReady}>
                 <Text style={styles.actionBtnText}>Sẵn sàng</Text>
               </TouchableOpacity>
-
               <TouchableOpacity
                 style={[styles.actionBtn, styles.resetAllBtn]}
                 onPress={() => {
@@ -376,33 +462,82 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
                 <Text style={[styles.actionBtnText, { color: '#111827' }]}>Đặt lại toàn bộ</Text>
               </TouchableOpacity>
             </View>
-
-            <View style={{ marginTop: 12 }}>
-              {/* <TouchableOpacity style={styles.syncBtn} onPress={syncChecklist} disabled={syncing}>
-                {syncing ? <ActivityIndicator color="#fff" /> : <Text style={styles.syncText}>Đồng bộ lên server</Text>}
-              </TouchableOpacity> */}
-            </View>
           </View>
-
+          
           {/* Steps / Notes - compact card */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Các bước thực hiện nhanh</Text>
-            <View style={styles.stepRow}>
-              <View style={styles.stepIndex}><Text style={styles.stepIndexText}>1</Text></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.stepTitle}>Chuẩn bị vật dụng & lễ vật</Text>
-                <Text style={styles.stepDesc}>Sắp xếp theo thứ tự: mâm, hoa, trái cây, nhang.</Text>
+            <Text style={styles.cardTitle}>
+              Các bước thực hành
+            </Text>
+            {loading ? (
+              <View style={{ padding: 20, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={ACCENT} />
+                <Text style={{ color: '#6b7280', marginTop: 8 }}>Đang tải hướng dẫn...</Text>
               </View>
-            </View>
-            <View style={styles.stepRow}>
-              <View style={styles.stepIndex}><Text style={styles.stepIndexText}>2</Text></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.stepTitle}>Thắp nhang & khấn</Text>
-                <Text style={styles.stepDesc}>Lưu ý đọc lời khấn mẫu phù hợp với nghi lễ.</Text>
+            ) : practices.length === 0 ? (
+              <View style={{ padding: 20, alignItems: 'center', backgroundColor: '#FEF3C7', borderRadius: 8 }}>
+                <Text style={{ fontSize: 32, marginBottom: 8 }}>📋</Text>
+                <Text style={{ color: '#92400E', fontWeight: '600', fontSize: 15, textAlign: 'center' }}>
+                  {festivalTitle 
+                    ? `Chưa có hướng dẫn thực hành cho "${festivalTitle}"` 
+                    : 'Chưa có hướng dẫn thực hành nào'}
+                </Text>
+                <Text style={{ color: '#B45309', fontSize: 13, marginTop: 4, textAlign: 'center' }}>
+                  Vui lòng quay lại sau hoặc xem các ngày lễ khác
+                </Text>
               </View>
-            </View>
+            ) : (
+              practices.map((practice, index) => (
+                <View key={practice.id} style={{ marginBottom: 24, paddingBottom: 16, borderBottomWidth: index < practices.length - 1 ? 1 : 0, borderBottomColor: '#e5e7eb' }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                    <View style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 14,
+                      backgroundColor: ACCENT,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      marginRight: 10
+                    }}>
+                      <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>{index + 1}</Text>
+                    </View>
+                    <Text style={[styles.stepTitle, { marginBottom: 0, lineHeight: 20, flex: 1 }]}>{practice.title}</Text>
+                  </View>
+                  
+                  {/* Ảnh đã được hiển thị ở phần ảnh tham khảo phía trên */}
+                  <View style={{ paddingHorizontal: 4 }}>
+                    <RenderHTML
+                      contentWidth={width - 48}
+                      source={{ html: practice.content || '<p></p>' }}
+                      tagsStyles={{
+                        body: { 
+                          color: '#374151', 
+                          fontSize: 15, 
+                          lineHeight: 22,
+                          margin: 0, 
+                          padding: 0, 
+                          textAlign: 'left' 
+                        },
+                        p: { 
+                          marginVertical: 6,
+                          lineHeight: 22, 
+                          textAlign: 'left' 
+                        },
+                        li: { marginVertical: 3, lineHeight: 22, textAlign: 'left' },
+                        ul: { marginVertical: 6, paddingLeft: 20, textAlign: 'left' },
+                        ol: { marginVertical: 6, paddingLeft: 20, textAlign: 'left' },
+                        h1: { marginVertical: 10, marginBottom: 8, lineHeight: 24, textAlign: 'left', fontSize: 18, fontWeight: '700' },
+                        h2: { marginVertical: 8, marginBottom: 6, lineHeight: 22, textAlign: 'left', fontSize: 16, fontWeight: '700' },
+                        h3: { marginVertical: 6, marginBottom: 4, lineHeight: 20, textAlign: 'left', fontSize: 15, fontWeight: '600' },
+                        div: { marginVertical: 4, lineHeight: 22, textAlign: 'left' },
+                      }}
+                    />
+                  </View>
+                </View>
+              ))
+            )}
           </View>
-
+          
           {/* Utility Grid */}
           <View style={styles.utilityGrid}>
             <TouchableOpacity style={styles.utilityItem} onPress={() => onNavigate && onNavigate('dexuatnhabanhang')}>
@@ -411,14 +546,12 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
               </View>
               <Text style={styles.utilityLabel}>Mua Sắm</Text>
             </TouchableOpacity>
-
             <TouchableOpacity style={styles.utilityItem} onPress={() => onNavigate && onNavigate('timthaycung')}>
               <View style={[styles.utilityIcon, { backgroundColor: '#FCE7F3' }]}>
                 <Text style={styles.utilityEmoji}>☯️</Text>
               </View>
               <Text style={styles.utilityLabel}>Tìm Thầy</Text>
             </TouchableOpacity>
-
             <TouchableOpacity style={styles.utilityItem} onPress={() => onNavigate && onNavigate('topup')}>
               <View style={[styles.utilityIcon, { backgroundColor: '#D1FAE5' }]}>
                 <Text style={styles.utilityEmoji}>💰</Text>
@@ -432,9 +565,22 @@ const HuongDanThucHanhScreen = ({ onBack, onNavigate }) => {
   );
 };
 
+
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#ffffff' },
-  
+  festivalBanner: {
+    backgroundColor: '#FFF8F0',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 12,
+    borderLeftWidth: 4,
+    borderLeftColor: ACCENT,
+  },
+  festivalBannerTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#111827',
+  },
   // Utility Grid
   utilityGrid: {
     flexDirection: 'row',
@@ -474,7 +620,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     textAlign: 'center',
   },
-  
   header: {
     height: 56,
     backgroundColor: '#ffffff',
@@ -489,7 +634,6 @@ const styles = StyleSheet.create({
   backIcon: { fontSize: 22, color: '#111827' },
   title: { fontSize: 18, fontWeight: '700', color: '#0f172a' },
   headerRightPlaceholder: { width: 40 },
-
   container: { flex: 1 },
   card: {
     backgroundColor: '#ffffff',
@@ -509,37 +653,31 @@ const styles = StyleSheet.create({
   imageLoader: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.24)' },
   imageError: { position: 'absolute', left: 0, right: 0, bottom: 0, top: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.36)' },
   caption: { color: '#6b7280', fontSize: 13, marginTop: 8 },
-
   sectionRow: { marginTop: 8 },
   sectionToggle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 },
   sectionTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
   toggleIcon: { fontSize: 18, color: '#6b7280' },
   badge: { backgroundColor: '#f1f5f9', marginLeft: 8, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
   badgeText: { color: '#0f172a', fontWeight: '700', fontSize: 12 },
-
   checklist: { marginTop: 8, paddingLeft: 6 },
   checkRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 12, paddingRight: 8 },
   checkbox: { width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: '#cbd5e1', justifyContent: 'center', alignItems: 'center', marginRight: 12, marginTop: 2 },
   checkboxChecked: { backgroundColor: ACCENT, borderColor: ACCENT },
   checkboxMark: { color: '#fff', fontWeight: '700' },
   checkLabel: { color: '#111827', fontSize: 15, fontWeight: '600' },
-
   rowActions: { flexDirection: 'row', marginTop: 6 },
   smallBtn: { backgroundColor: ACCENT, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, marginRight: 8 },
   btnReset: { backgroundColor: '#ef4444' },
   smallBtnText: { color: '#fff', fontWeight: '700' },
-
   actionBtn: { backgroundColor: ACCENT, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 10 },
   actionBtnText: { color: '#fff', fontWeight: '700' },
   resetAllBtn: { backgroundColor: '#f3f4f6' },
-
   syncBtn: { alignSelf: 'flex-start', backgroundColor: '#0f172a', paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8 },
   syncText: { color: '#fff', fontWeight: '700' },
-
   stepRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 12 },
   stepIndex: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#eef2f7', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   stepIndexText: { color: '#0f172a', fontWeight: '700' },
-  stepTitle: { fontWeight: '700', color: '#0f172a' },
+  stepTitle: { fontWeight: '700', color: '#0f172a', fontSize: 16 },
   stepDesc: { color: '#6b7280', marginTop: 4 },
 });
 

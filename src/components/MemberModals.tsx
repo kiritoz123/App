@@ -139,6 +139,7 @@ const MemberModals: React.FC<Props> = (props) => {
   const [localAlbums, setLocalAlbums] = useState<string[]>([]);
   const [optimisticMemorials, setOptimisticMemorials] = useState<Memorial[]>([]);
   const [showDatePickerForEvent, setShowDatePickerForEvent] = useState(false);
+  const [showTimePickerForEvent, setShowTimePickerForEvent] = useState(false);
 
   // Local persistent events (fallback for persistence across tabs)
   const [localEvents, setLocalEvents] = useState<Event[]>([]);
@@ -1576,14 +1577,24 @@ const MemberModals: React.FC<Props> = (props) => {
               </TouchableOpacity>
 
               <Text style={{ marginTop: 12, marginBottom: 6, fontWeight: '600', color: '#0F172A' }}>Giờ (24h)</Text>
-              <TextInput
-                placeholder="HH:MM (ví dụ 09:30)"
-                value={eventForm?.time}
-                onChangeText={(v) => setEventForm({ ...eventForm, time: v })}
-                style={sharedStyles.input}
-                keyboardType="numeric"
-                maxLength={5}
-              />
+              <TouchableOpacity 
+                onPress={() => setShowTimePickerForEvent(true)} 
+                style={[
+                  sharedStyles.input, 
+                  { 
+                    justifyContent: 'center',
+                    backgroundColor: '#f9fafb',
+                    borderColor: '#e5e7eb'
+                  }
+                ]}
+              >
+                <Text style={{ 
+                  color: eventForm?.time ? '#374151' : '#9ca3af',
+                  fontSize: 15
+                }}>
+                  {eventForm?.time || 'Chọn giờ (HH:MM)'}
+                </Text>
+              </TouchableOpacity>
 
               <View style={{ flexDirection: 'row', marginTop: 18, justifyContent: 'space-between' }}>
                 <TouchableOpacity style={sharedStyles.submitButton} onPress={onSaveEventFromModal}>
@@ -1634,6 +1645,186 @@ const MemberModals: React.FC<Props> = (props) => {
             </View>
           </View>
         </SafeAreaView>
+      </Modal>
+
+      {/* Time picker modal */}
+      <Modal visible={showTimePickerForEvent} animationType="fade" transparent={true} onRequestClose={() => setShowTimePickerForEvent(false)}>
+        <View style={{ 
+          flex: 1, 
+          backgroundColor: 'rgba(0,0,0,0.5)', 
+          justifyContent: 'center', 
+          alignItems: 'center' 
+        }}>
+          <View style={{ 
+            backgroundColor: '#fff', 
+            borderRadius: 16, 
+            padding: 20, 
+            width: '85%', 
+            maxHeight: '70%'
+          }}>
+            <Text style={{ 
+              fontSize: 18, 
+              fontWeight: '600', 
+              textAlign: 'center', 
+              marginBottom: 20, 
+              color: '#111827' 
+            }}>
+              Chọn thời gian
+            </Text>
+
+            <View style={{ flexDirection: 'row', gap: 12, marginBottom: 20 }}>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 8,
+                  paddingHorizontal: 12,
+                  borderRadius: 8,
+                  backgroundColor: '#f3f4f6',
+                  alignItems: 'center',
+                  borderWidth: 1,
+                  borderColor: '#d1d5db'
+                }}
+                onPress={() => {
+                  const currentHour = eventForm?.time?.split(':')[0] || '00';
+                  const hourIndex = parseInt(currentHour);
+                  const scrollY = hourIndex * 40;
+                  // scroll to current hour position
+                }}
+              >
+                <Text style={{ color: '#374151', fontWeight: '600' }}>
+                  Giờ: {eventForm?.time?.split(':')[0] || '00'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 8,
+                  paddingHorizontal: 12,
+                  borderRadius: 8,
+                  backgroundColor: '#f3f4f6',
+                  alignItems: 'center',
+                  borderWidth: 1,
+                  borderColor: '#d1d5db'
+                }}
+                onPress={() => {
+                  const currentMinute = eventForm?.time?.split(':')[1] || '00';
+                  // scroll to current minute position
+                }}
+              >
+                <Text style={{ color: '#374151', fontWeight: '600' }}>
+                  Phút: {eventForm?.time?.split(':')[1] || '00'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 12, height: 180 }}>
+              {/* Hour picker */}
+              <View style={{ flex: 1 }}>
+                <ScrollView 
+                  style={{ 
+                    borderWidth: 1, 
+                    borderColor: '#e5e7eb', 
+                    borderRadius: 8, 
+                    backgroundColor: '#f9fafb'
+                  }}
+                  showsVerticalScrollIndicator={false}
+                >
+                  {Array.from({ length: 24 }, (_, i) => (
+                    <TouchableOpacity
+                      key={i}
+                      style={{
+                        paddingVertical: 8,
+                        paddingHorizontal: 12,
+                        backgroundColor: eventForm?.time?.split(':')[0] === String(i).padStart(2, '0') ? '#f3f4f6' : 'transparent'
+                      }}
+                      onPress={() => {
+                        const currentMinute = eventForm?.time?.split(':')[1] || '00';
+                        setEventForm({ ...eventForm, time: `${String(i).padStart(2, '0')}:${currentMinute}` });
+                      }}
+                    >
+                      <Text style={{
+                        textAlign: 'center',
+                        fontSize: 16,
+                        color: eventForm?.time?.split(':')[0] === String(i).padStart(2, '0') ? '#374151' : '#374151',
+                        fontWeight: '500'
+                      }}>
+                        {String(i).padStart(2, '0')}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+
+              {/* Minute picker */}
+              <View style={{ flex: 1 }}>
+                <ScrollView 
+                  style={{ 
+                    borderWidth: 1, 
+                    borderColor: '#e5e7eb', 
+                    borderRadius: 8, 
+                    backgroundColor: '#f9fafb'
+                  }}
+                  showsVerticalScrollIndicator={false}
+                >
+                  {Array.from({ length: 12 }, (_, i) => i * 5).map(minute => (
+                    <TouchableOpacity
+                      key={minute}
+                      style={{
+                        paddingVertical: 8,
+                        paddingHorizontal: 12,
+                        backgroundColor: eventForm?.time?.split(':')[1] === String(minute).padStart(2, '0') ? '#f3f4f6' : 'transparent'
+                      }}
+                      onPress={() => {
+                        const currentHour = eventForm?.time?.split(':')[0] || '00';
+                        setEventForm({ ...eventForm, time: `${currentHour}:${String(minute).padStart(2, '0')}` });
+                      }}
+                    >
+                      <Text style={{
+                        textAlign: 'center',
+                        fontSize: 16,
+                        color: eventForm?.time?.split(':')[1] === String(minute).padStart(2, '0') ? '#374151' : '#374151',
+                        fontWeight: '500'
+                      }}>
+                        {String(minute).padStart(2, '0')}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', marginTop: 20, gap: 12 }}>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  backgroundColor: '#3b82f6',
+                  borderRadius: 8,
+                  alignItems: 'center'
+                }}
+                onPress={() => setShowTimePickerForEvent(false)}
+              >
+                <Text style={{ color: '#fff', fontWeight: '600' }}>Xong</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  backgroundColor: '#f3f4f6',
+                  borderRadius: 8,
+                  alignItems: 'center'
+                }}
+                onPress={() => {
+                  setEventForm({ ...eventForm, time: '' });
+                  setShowTimePickerForEvent(false);
+                }}
+              >
+                <Text style={{ color: '#111827', fontWeight: '600' }}>Xóa</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
     </>
   );

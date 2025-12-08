@@ -184,38 +184,38 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
                   p: { 
                     fontSize: 15, 
                     color: '#374151', 
-                    lineHeight: 22,
-                    marginBottom: 12,
+                    lineHeight: 18,
+                    marginBottom: 6,
                   },
                   h1: { 
                     fontSize: 20, 
                     fontWeight: '700', 
                     color: '#111827',
-                    marginBottom: 10,
+                    marginBottom: 6,
                   },
                   h2: { 
                     fontSize: 18, 
                     fontWeight: '700', 
                     color: '#111827',
-                    marginBottom: 8,
+                    marginBottom: 4,
                   },
                   h3: { 
                     fontSize: 16, 
                     fontWeight: '600', 
                     color: '#374151',
-                    marginBottom: 6,
+                    marginBottom: 2,
                   },
                   ul: { 
-                    marginBottom: 12,
+                    marginBottom: 6,
                   },
                   ol: { 
-                    marginBottom: 12,
+                    marginBottom: 6,
                   },
                   li: { 
                     fontSize: 15, 
                     color: '#374151',
-                    lineHeight: 22,
-                    marginBottom: 6,
+                    lineHeight: 18,
+                    marginBottom: 2,
                   },
                   strong: { 
                     fontWeight: '700',
@@ -233,7 +233,7 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
                 baseStyle={{
                   fontSize: 15,
                   color: '#374151',
-                  lineHeight: 22,
+                  lineHeight: 18,
                 }}
               />
             ) : (
@@ -259,7 +259,10 @@ const HolidayDetailScreen = ({ onBack, onNavigate, holidayId }) => {
               </>
             )}
 
-            <TouchableOpacity style={styles.nextButton} onPress={() => onNavigate('huongdanthuchhanh')}>
+            <TouchableOpacity style={styles.nextButton} onPress={() => onNavigate('huongdanthuchhanh', {
+              festivalTitle: holiday?.title,
+              festivalType: holiday?.category
+            })}>
               <Text style={styles.nextButtonText}>Xem hướng dẫn thực hành</Text>
               <Text style={styles.nextButtonIcon}>→</Text>
             </TouchableOpacity>

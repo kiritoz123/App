@@ -216,6 +216,8 @@ const App: React.FC = () => {
               key="huongdanthuchhanh"
               onBack={goBack}
               onNavigate={navigateTo}
+              festivalTitle={screenParams?.festivalTitle}
+              festivalType={screenParams?.festivalType}
             />
           );
         }

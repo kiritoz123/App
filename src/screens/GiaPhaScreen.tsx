@@ -118,6 +118,9 @@ const GiaPhaScreen: React.FC = () => {
   const [panY, setPanY] = useState(0);
 
   const [initialFitDone, setInitialFitDone] = useState(false);
+  const scrollViewHorizontalRef = useRef<ScrollView>(null);
+  const scrollViewVerticalRef = useRef<ScrollView>(null);
+  const [treeRefreshKey, setTreeRefreshKey] = useState(0);
   const [containerSize, setContainerSize] = useState({ width: screenWidth, height: screenHeight * 0.6 });
 
   const canvasRef = useRef({ width: 0, height: 0, offsetX: 0, offsetY: 0 });
@@ -281,20 +284,16 @@ const GiaPhaScreen: React.FC = () => {
               await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(mappedMembers));
               console.log('💾 Saved to AsyncStorage');
             } else {
-              // No family tree on backend, load from local cache
-              console.log('ℹ️ No family tree on backend, loading from cache');
-              const data = await AsyncStorage.getItem(FAMILY_STORAGE_KEY);
-              if (data) {
-                const parsed = JSON.parse(data);
-                if (Array.isArray(parsed)) {
-                  console.log('📦 Loaded from cache:', parsed.length, 'members');
-                  setFamilyMembers(parsed);
-                }
-              }
+              // No family tree on backend - user logged in but no data
+              // DO NOT load from cache - show empty state with add button
+              console.log('ℹ️ User logged in but no family tree in DB - showing empty state');
+              setFamilyMembers([]);
+              // Clear cache to prevent confusion
+              await AsyncStorage.removeItem(FAMILY_STORAGE_KEY);
             }
           } catch (apiError) {
             console.warn('API load family tree error, using cache:', apiError);
-            // Fallback to local cache
+            // Fallback to local cache ONLY on API error (network issue)
             const data = await AsyncStorage.getItem(FAMILY_STORAGE_KEY);
             if (data) {
               const parsed = JSON.parse(data);
@@ -314,6 +313,11 @@ const GiaPhaScreen: React.FC = () => {
               console.log('📦 Loaded from cache (no token):', parsed.length, 'members');
               setFamilyMembers(parsed);
             }
+          } else {
+            // Not logged in and no cache - load default sample members
+            console.log('📦 No cache, loading default sample members');
+            setFamilyMembers(defaultSampleMembers);
+            await AsyncStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(defaultSampleMembers));
           }
         }
       } catch (e) { console.warn('family load error', e); }
@@ -1268,6 +1272,26 @@ const GiaPhaScreen: React.FC = () => {
       };
 
       const next = [...familyMembers, created];
+      
+      // If this member has a spouse, update the spouse's relationship too
+      if (memberForm.spouseId) {
+        const spouseIndex = next.findIndex(m => m.id === memberForm.spouseId);
+        if (spouseIndex !== -1) {
+          // Update spouse's spouseId to point back to this new member
+          next[spouseIndex] = { ...next[spouseIndex], spouseId: String(backendMember.id) };
+          
+          // Also update spouse on backend
+          try {
+            await API.updateFamilyMember(currentFamilyTreeId, memberForm.spouseId, {
+              relationship: String(backendMember.id),
+            });
+            console.log(`✅ Updated spouse relationship: ${memberForm.spouseId} <-> ${backendMember.id}`);
+          } catch (spouseUpdateErr) {
+            console.warn('Failed to update spouse relationship on backend:', spouseUpdateErr);
+          }
+        }
+      }
+      
       setFamilyMembers(next);
       
       try {
@@ -1332,6 +1356,41 @@ const GiaPhaScreen: React.FC = () => {
       };
 
       const next = familyMembers.map(p => p.id === selectedMember.id ? updated : p);
+      
+      // Handle spouse relationship update (bidirectional)
+      const oldSpouseId = selectedMember.spouseId;
+      const newSpouseId = memberForm.spouseId;
+      
+      if (oldSpouseId !== newSpouseId) {
+        // Remove old spouse link
+        if (oldSpouseId) {
+          const oldSpouseIndex = next.findIndex(m => m.id === oldSpouseId);
+          if (oldSpouseIndex !== -1) {
+            next[oldSpouseIndex] = { ...next[oldSpouseIndex], spouseId: '' };
+            try {
+              await API.updateFamilyMember(oldSpouseId, { relationship: null });
+              console.log(`✅ Removed old spouse link: ${oldSpouseId}`);
+            } catch (e) {
+              console.warn('Failed to remove old spouse link:', e);
+            }
+          }
+        }
+        
+        // Add new spouse link
+        if (newSpouseId) {
+          const newSpouseIndex = next.findIndex(m => m.id === newSpouseId);
+          if (newSpouseIndex !== -1) {
+            next[newSpouseIndex] = { ...next[newSpouseIndex], spouseId: selectedMember.id };
+            try {
+              await API.updateFamilyMember(newSpouseId, { relationship: selectedMember.id });
+              console.log(`✅ Added new spouse link: ${selectedMember.id} <-> ${newSpouseId}`);
+            } catch (e) {
+              console.warn('Failed to add new spouse link:', e);
+            }
+          }
+        }
+      }
+      
       setFamilyMembers(next);
       
       try {
@@ -1425,6 +1484,15 @@ const GiaPhaScreen: React.FC = () => {
 
   const openMemberDetail = (member: FamilyMember) => {
     onPressNode(member);
+  };
+
+  const closeMemberDetail = () => {
+    setShowMemberDetail(false);
+    // Reset tree về vị trí ban đầu
+    setTimeout(() => {
+      setTreeRefreshKey(prev => prev + 1);
+      centerAndFitTree();
+    }, 100);
   };
 
   const getSpouseName = (spouseId?: string) => {
@@ -1552,7 +1620,7 @@ const GiaPhaScreen: React.FC = () => {
 
         <View style={{ flex: 1, backgroundColor: BEIGE }}>
           {currentTab === 'tree' && (
-            <View style={{ flex: 1 }} onLayout={onTreeContainerLayout}>
+            <View key={treeRefreshKey} style={{ flex: 1 }} onLayout={onTreeContainerLayout}>
               {showPremiumCard && (
                 <View style={[styles.floatingPremium, { backgroundColor: '#fff8ef', borderColor: GOLD }]}>
                   <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: GOLD, justifyContent: 'center', alignItems: 'center' }}>
@@ -1581,29 +1649,43 @@ const GiaPhaScreen: React.FC = () => {
                 </TouchableOpacity>
               </View>
 
-              <View style={{ flex: 1, backgroundColor: '#fff', overflow: 'hidden', margin: 12, borderRadius: 12 }} {...panResponder.panHandlers}>
-                <View
-                  style={{
-                    transform: [
-                      { translateX: panX * scale },
-                      { translateY: panY * scale },
-                      { scale },
-                    ],
-                    alignSelf: 'flex-start',
-                  }}
+              <ScrollView 
+                ref={scrollViewHorizontalRef}
+                horizontal
+                scrollEnabled={true}
+                showsHorizontalScrollIndicator={false}
+                removeClippedSubviews={false}
+                style={{ flex: 1, backgroundColor: '#fff', margin: 12, borderRadius: 12 }}
+              >
+                <ScrollView 
+                  ref={scrollViewVerticalRef}
+                  scrollEnabled={true}
+                  showsVerticalScrollIndicator={false}
+                  removeClippedSubviews={false}
+                  contentContainerStyle={{ paddingBottom: 100, paddingRight: 100 }}
                 >
-                  <TreeCanvas personPositions={personPositions} connections={connections} canvas={canvas} onPressNode={onPressNode} scale={1} />
-                </View>
-
-                {(!personPositions || personPositions.size === 0 || familyMembers.length === 0) && (
-                  <View style={styles.centerEmptyContainer} pointerEvents="box-none">
-                    <TouchableOpacity style={styles.centerAddButton} onPress={() => setShowAddMemberModal(true)}>
-                      <Text style={styles.centerAddIcon}>＋</Text>
-                      <Text style={styles.centerAddText}>Thêm thành viên</Text>
-                    </TouchableOpacity>
+                  <View
+                    style={{
+                      transform: [
+                        { translateX: panX },
+                        { translateY: panY },
+                        { scale },
+                      ],
+                    }}
+                  >
+                    <TreeCanvas personPositions={personPositions} connections={connections} canvas={canvas} onPressNode={onPressNode} scale={1} />
                   </View>
-                )}
-              </View>
+
+                  {(!personPositions || personPositions.size === 0 || familyMembers.length === 0) && (
+                    <View style={[styles.centerEmptyContainer, { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }]} pointerEvents="box-none">
+                      <TouchableOpacity style={styles.centerAddButton} onPress={() => setShowAddMemberModal(true)}>
+                        <Text style={styles.centerAddIcon}>＋</Text>
+                        <Text style={styles.centerAddText}>Thêm thành viên</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </ScrollView>
+              </ScrollView>
             </View>
           )}
 
@@ -1729,7 +1811,7 @@ const GiaPhaScreen: React.FC = () => {
           setShowMemorialModal={setShowMemorialModal}
           setShowTributeModal={setShowTributeModal}
           setShowEventModal={setShowEventModal}
-          setShowMemberDetail={setShowMemberDetail}
+          setShowMemberDetail={closeMemberDetail}
           setMemberForm={setMemberForm}
           setMemorialForm={setMemorialForm}
           setTributeForm={setTributeForm}

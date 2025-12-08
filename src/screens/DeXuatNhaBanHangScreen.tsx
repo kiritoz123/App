@@ -106,7 +106,7 @@ export default function DeXuatNhaBanHangScreen({ onBack }) {
       // Load all products
       try {
         const productsData = await API.getProducts();
-        console.log('[DeXuatNhaBanHangScreen] Products data:', productsData);
+        console.log('[DeXuatNhaBanHangScreen] Products loaded:', productsData?.length);
         setAllProducts(Array.isArray(productsData) ? productsData : []);
       } catch (prodErr) {
         console.warn('[DeXuatNhaBanHangScreen] Failed to load products', prodErr);
@@ -407,9 +407,10 @@ export default function DeXuatNhaBanHangScreen({ onBack }) {
                   style={styles.productCard}
                   onPress={() => viewProductDetail(product)}
                 >
-                  <Image 
-                    source={{ uri: product.image || DEFAULT_PRODUCT_IMAGE }} 
-                    style={styles.productImage} 
+                  <Image
+                    source={{ uri: product.image || DEFAULT_PRODUCT_IMAGE }}
+                    style={styles.productImage}
+                    resizeMode="cover"
                   />
                   <View style={styles.productInfo}>
                     <Text style={styles.productCategory}>{product.category}</Text>
@@ -664,9 +665,10 @@ export default function DeXuatNhaBanHangScreen({ onBack }) {
 
           {selectedProduct && (
             <ScrollView contentContainerStyle={{ padding: 16 }}>
-              <Image 
-                source={{ uri: selectedProduct.image || DEFAULT_PRODUCT_IMAGE }} 
-                style={styles.detailProductImage} 
+              <Image
+                source={{ uri: selectedProduct.image || DEFAULT_PRODUCT_IMAGE }}
+                style={styles.detailProductImage}
+                resizeMode="cover"
               />
               <Text style={styles.productDetailCategory}>{selectedProduct.category}</Text>
               <Text style={styles.detailName}>{selectedProduct.name}</Text>

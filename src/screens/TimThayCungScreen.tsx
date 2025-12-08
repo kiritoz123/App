@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, TouchableOpacity, SafeAreaView, StatusBar, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, TouchableOpacity, SafeAreaView, StatusBar, ActivityIndicator, Image, Linking, Alert } from 'react-native';
 import API from '../api';
 
 const TimThayCungScreen = ({ onBack }) => {
@@ -35,6 +35,37 @@ const TimThayCungScreen = ({ onBack }) => {
     return () => { mounted = false; };
   }, []);
 
+  const handleCallMaster = (phone: string) => {
+    if (!phone) {
+      Alert.alert('Lỗi', 'Không có số điện thoại');
+      return;
+    }
+    
+    // Open phone dialer with number pre-filled
+    const phoneUrl = `tel:${phone}`;
+    Linking.canOpenURL(phoneUrl)
+      .then((supported) => {
+        if (supported) {
+          Linking.openURL(phoneUrl);
+        } else {
+          // Fallback: show phone number in alert if dialer not supported (e.g., simulator)
+          Alert.alert(
+            'Số điện thoại',
+            `${phone}\n\nBạn có thể sao chép số này để gọi điện.`,
+            [{ text: 'OK' }]
+          );
+        }
+      })
+      .catch((err) => {
+        console.error('Error opening phone dialer:', err);
+        Alert.alert(
+          'Số điện thoại',
+          `${phone}\n\nKhông thể mở ứng dụng gọi điện. Vui lòng gọi thủ công.`,
+          [{ text: 'OK' }]
+        );
+      });
+  };
+
   return (
     <>
       <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
@@ -54,13 +85,36 @@ const TimThayCungScreen = ({ onBack }) => {
             ) : (
               masters.map((master) => (
                 <TouchableOpacity key={master.id} style={styles.masterCard}>
-                  <View style={styles.masterAvatar}><Text style={styles.avatarText}>👨‍🦳</Text></View>
+                  {/* Avatar with photo */}
+                  <View style={styles.masterAvatar}>
+                    {master.photo ? (
+                      <Image 
+                        source={{ uri: master.photo }} 
+                        style={styles.avatarImage}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <Text style={styles.avatarText}>👨‍🦳</Text>
+                    )}
+                  </View>
+
+                  {/* Master Info */}
                   <View style={styles.masterInfo}>
                     <Text style={styles.masterName}>{master.name}</Text>
-                    <Text style={styles.masterExp}>📅 Kinh nghiệm: {master.experience || master.exp}</Text>
+                    {master.phone && (
+                      <Text style={styles.masterPhone}>📞 {master.phone}</Text>
+                    )}
+                    <Text style={styles.masterExp}>Kinh nghiệm: {master.experience || master.exp}</Text>
                     <Text style={styles.masterSpecialty}>✨ {master.specialty}</Text>
                   </View>
-                  <TouchableOpacity style={styles.contactButton}><Text style={styles.contactText}>Liên hệ</Text></TouchableOpacity>
+
+                  {/* Contact Button */}
+                  <TouchableOpacity 
+                    style={styles.contactButton}
+                    onPress={() => handleCallMaster(master.phone)}
+                  >
+                    <Text style={styles.contactText}>Liên hệ</Text>
+                  </TouchableOpacity>
                 </TouchableOpacity>
               ))
             )}
@@ -83,13 +137,15 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: 14, color: '#6b7280', textAlign: 'center' },
   section: { padding: 20, backgroundColor: '#ffffff', marginTop: 8 },
   masterCard: { flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: '#f9fafb', borderRadius: 12, marginBottom: 12 },
-  masterAvatar: { width: 60, height: 60, backgroundColor: '#e0e7ff', borderRadius: 30, justifyContent: 'center', alignItems: 'center', marginRight: 12 },
+  masterAvatar: { width: 60, height: 60, backgroundColor: '#e0e7ff', borderRadius: 30, justifyContent: 'center', alignItems: 'center', marginRight: 12, overflow: 'hidden' },
+  avatarImage: { width: 60, height: 60, borderRadius: 30 },
   avatarText: { fontSize: 32 },
   masterInfo: { flex: 1 },
   masterName: { fontSize: 16, fontWeight: '600', color: '#111827', marginBottom: 4 },
+  masterPhone: { fontSize: 13, color: '#3b82f6', marginBottom: 2, fontWeight: '500' },
   masterExp: { fontSize: 13, color: '#6b7280', marginBottom: 2 },
   masterSpecialty: { fontSize: 13, color: '#6b7280' },
-  contactButton: { paddingHorizontal: 12, paddingVertical: 8, backgroundColor: '#a855f7', borderRadius: 8 },
+  contactButton: { paddingHorizontal: 12, paddingVertical: 8, backgroundColor: '#7F1313', borderRadius: 8 },
   contactText: { color: '#ffffff', fontSize: 13, fontWeight: '600' },
 });
 

@@ -37,6 +37,8 @@ export const RegisterScreen: React.FC<RegisterProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [confirmError, setConfirmError] = useState('');
 
   // refs to move focus between inputs
   const emailRef = useRef<TextInput | null>(null);
@@ -48,6 +50,32 @@ export const RegisterScreen: React.FC<RegisterProps> = ({
     email.trim().length > 0 &&
     password.length >= 6 &&
     password === confirmPassword;
+
+  // Validate password when typing
+  const handlePasswordChange = (text: string) => {
+    setPassword(text);
+    if (text.length > 0 && text.length < 6) {
+      setPasswordError('Mật khẩu phải có ít nhất 6 ký tự');
+    } else {
+      setPasswordError('');
+    }
+    // Check confirm password match if already typed
+    if (confirmPassword && text !== confirmPassword) {
+      setConfirmError('Mật khẩu không khớp');
+    } else if (confirmPassword && text === confirmPassword) {
+      setConfirmError('');
+    }
+  };
+
+  // Validate confirm password when typing
+  const handleConfirmPasswordChange = (text: string) => {
+    setConfirmPassword(text);
+    if (text && text !== password) {
+      setConfirmError('Mật khẩu không khớp');
+    } else {
+      setConfirmError('');
+    }
+  };
 
   const handleRegister = async () => {
     Keyboard.dismiss();
@@ -177,7 +205,10 @@ export const RegisterScreen: React.FC<RegisterProps> = ({
 
                 <View style={styles.inputContainer}>
                   <Text style={styles.label}>Mật khẩu</Text>
-                  <View style={styles.inputWrapper}>
+                  <View style={[
+                    styles.inputWrapper,
+                    passwordError ? styles.inputWrapperError : null
+                  ]}>
                     <Text style={styles.inputEmoji}></Text>
                     <TextInput
                       ref={passwordRef}
@@ -185,7 +216,7 @@ export const RegisterScreen: React.FC<RegisterProps> = ({
                       placeholder="Tối thiểu 6 ký tự"
                       placeholderTextColor="#9ca3af"
                       value={password}
-                      onChangeText={setPassword}
+                      onChangeText={handlePasswordChange}
                       secureTextEntry={!showPassword}
                       autoCapitalize="none"
                       returnKeyType="next"
@@ -195,11 +226,17 @@ export const RegisterScreen: React.FC<RegisterProps> = ({
                       <Text style={styles.eyeIcon}>{showPassword ? '👁️' : '👁️‍🗨️'}</Text>
                     </TouchableOpacity>
                   </View>
+                  {passwordError ? (
+                    <Text style={styles.errorText}>{passwordError}</Text>
+                  ) : null}
                 </View>
 
                 <View style={styles.inputContainer}>
                   <Text style={styles.label}>Xác nhận mật khẩu</Text>
-                  <View style={styles.inputWrapper}>
+                  <View style={[
+                    styles.inputWrapper,
+                    confirmError ? styles.inputWrapperError : null
+                  ]}>
                     <Text style={styles.inputEmoji}></Text>
                     <TextInput
                       ref={confirmRef}
@@ -207,13 +244,16 @@ export const RegisterScreen: React.FC<RegisterProps> = ({
                       placeholder="Nhập lại mật khẩu"
                       placeholderTextColor="#9ca3af"
                       value={confirmPassword}
-                      onChangeText={setConfirmPassword}
+                      onChangeText={handleConfirmPasswordChange}
                       secureTextEntry={!showPassword}
                       autoCapitalize="none"
                       returnKeyType="done"
                       onSubmitEditing={handleRegister}
                     />
                   </View>
+                  {confirmError ? (
+                    <Text style={styles.errorText}>{confirmError}</Text>
+                  ) : null}
                 </View>
 
                 <TouchableOpacity
@@ -371,6 +411,17 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  inputWrapperError: {
+    borderColor: '#ef4444',
+    borderWidth: 1.5,
+    backgroundColor: '#fef2f2',
+  },
+  errorText: {
+    color: '#ef4444',
+    fontSize: 12,
+    marginTop: 4,
+    marginLeft: 4,
   },
   inputEmoji: {
     fontSize: 18,

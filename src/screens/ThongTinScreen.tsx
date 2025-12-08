@@ -24,7 +24,7 @@ import API from '../api';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const H_PADDING = 16;
 const SLIDE_WIDTH = SCREEN_WIDTH - H_PADDING * 2;
-const SLIDE_HEIGHT = Math.round(SLIDE_WIDTH * 0.44);
+const SLIDE_HEIGHT = Math.round(SLIDE_WIDTH * 0.5606); // 940x527 ratio (527/940 = 0.5606)
 
 const BEIGE = '#F5E6D0';
 const PRIMARY = '#7F1313';
@@ -529,7 +529,7 @@ const ThongTinScreen = ({ onNavigate }) => {
 
         <View style={globalStyles.videoCard}>
           {showVideoInline ? (
-            <VideoEmbed url="https://www.youtube.com/embed/0C3X9ZFXi6s" height={220} />
+            <VideoEmbed url="https://res.cloudinary.com/dlmo3dq0p/video/upload/v1764445091/AQP6OH74mL0PN45MdAglIc4C-As7P8mydYGwqhzZQPZtrd3kC0IH_iGKrAI9buvnRvjy1zuzJF6qcH5ekKmVGrzhOoVvBeBNGiRFjxw_cjbigj.mp4" height={220} />
           ) : (
             <View style={[globalStyles.videoThumbnail, { height: 160, justifyContent: 'center', alignItems: 'center' }]}>
               <TouchableOpacity style={{ backgroundColor: PRIMARY, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 }} onPress={() => setShowVideoInline(true)}>
